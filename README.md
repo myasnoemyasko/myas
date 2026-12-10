@@ -25,6 +25,8 @@
 
 ## Встановлення
 
+**Найпростіше — зі сторінки [myasnoemyasko.github.io/myas](https://myasnoemyasko.github.io/myas/)**: одна кнопка «Завантажити» для вашої системи.
+
 Готові збірки для Windows, macOS і Linux лежать у [Releases](../../releases). Розпакуйте архів і запустіть `Myas.exe` (Windows), `Myas.app` (macOS) або `myas` (Linux). Поруч у папці `data` лежить демо-база.
 
 > Збірки не підписані. На Windows SmartScreen може попередити: «Докладніше» → «Виконати все одно». На macOS відкрийте першого разу через ПКМ → «Відкрити».
