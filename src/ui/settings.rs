@@ -22,6 +22,7 @@ pub struct State {
     pub zero_missing: bool,
     pub company: String,
     pub demo_confirm: bool,
+    pub update_check: bool,
 }
 impl State {
     pub fn from_cfg(c: &Config) -> State {
@@ -38,6 +39,7 @@ impl State {
         self.col_val = g("import_col_val", "C");
         self.zero_missing = g("import_zero_missing", "0") == "1";
         self.company = g("company", "Myas");
+        self.update_check = g("update_check", "1") != "0";
     }
 }
 
@@ -201,6 +203,12 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         section(ui, "Розрахунки, списки, імпорт", |ui| {
             let st = &mut app.st;
             egui::Grid::new("set_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                field(ui, "Оновлення");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut st.update_check, "Перевіряти оновлення на GitHub при запуску програми");
+                    ui.label(small(format!("зараз v{}", crate::update::CURRENT)));
+                });
+                ui.end_row();
                 field(ui, "Назва компанії (ліва панель)");
                 ui.add(egui::TextEdit::singleline(&mut st.company).desired_width(260.0));
                 ui.end_row();
@@ -236,7 +244,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             });
             ui.add_space(4.0);
             if primary(ui, format!("{}  Зберегти параметри", ic::FLOPPY_DISK)).clicked() {
-                let kv = [("vat", st.vat.clone()), ("markup", st.markup.clone()), ("lists_folder", st.lists_folder.clone()), ("import_sheet", st.sheet.clone()), ("import_col_name", st.col_name.clone()), ("import_col_flag", st.col_flag.clone()), ("import_col_val", st.col_val.clone()), ("import_zero_missing", if st.zero_missing { "1".to_string() } else { "0".to_string() }), ("company", st.company.clone())];
+                let kv = [("vat", st.vat.clone()), ("markup", st.markup.clone()), ("lists_folder", st.lists_folder.clone()), ("import_sheet", st.sheet.clone()), ("import_col_name", st.col_name.clone()), ("import_col_flag", st.col_flag.clone()), ("import_col_val", st.col_val.clone()), ("import_zero_missing", if st.zero_missing { "1".to_string() } else { "0".to_string() }), ("company", st.company.clone()), ("update_check", if st.update_check { "1".to_string() } else { "0".to_string() })];
                 if app.act(|db| {
                     for (k, v) in &kv {
                         db.set_setting(k, v.trim())?;

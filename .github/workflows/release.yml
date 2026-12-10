@@ -26,7 +26,8 @@ jobs:
             name: windows-x64
           - os: macos-latest
             name: macos-arm64
-          - os: ubuntu-latest
+          # старіший Ubuntu → старіша glibc → Linux-версія запускається на більшій кількості систем
+          - os: ubuntu-24.04
             name: linux-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
