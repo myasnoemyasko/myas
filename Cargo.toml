@@ -1,6 +1,6 @@
 [package]
 name = "myas"
-version = "1.2.3"
+version = "1.3.0"
 edition = "2021"
 description = "Myas — локальна програма обліку складу: залишки, резерви під проєкти, підбір товару на суму, списки для бухгалтерії"
 license = "MIT"
@@ -29,6 +29,8 @@ serde_json = "1"
 rfd = "0.15"
 anyhow = "1"
 egui-phosphor = "0.7.3"
+ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "json"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 3

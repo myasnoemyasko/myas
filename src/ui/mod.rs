@@ -60,6 +60,17 @@ pub struct App {
     frames: u32,
     /// назва компанії в лівій панелі (Налаштування)
     pub company: String,
+    pub upd: UpdState,
+}
+
+/// Стан перевірки / встановлення оновлення
+pub enum UpdState {
+    Idle,
+    Checking(std::sync::mpsc::Receiver<anyhow::Result<Option<crate::update::Release>>>),
+    Available(crate::update::Release),
+    Installing(crate::update::Release, std::sync::mpsc::Receiver<anyhow::Result<std::path::PathBuf>>),
+    Installed(String, std::path::PathBuf),
+    Failed(crate::update::Release, String),
 }
 
 impl App {
@@ -93,8 +104,21 @@ impl App {
             focus_search: false,
             frames: 0,
             company: "Myas".into(),
+            upd: UpdState::Idle,
         };
         app.connect();
+        crate::update::cleanup();
+        // перевірка оновлень — лише один раз, при запуску програми
+        let enabled = app.db.as_ref().and_then(|d| d.setting("update_check")).map(|v| v != "0").unwrap_or(true);
+        if enabled {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::update::check());
+                ctx.request_repaint();
+            });
+            app.upd = UpdState::Checking(rx);
+        }
         app
     }
 
@@ -313,6 +337,90 @@ impl App {
     }
 }
 
+impl App {
+    fn poll_update(&mut self) {
+        let next = match &self.upd {
+            UpdState::Checking(rx) => match rx.try_recv() {
+                Ok(Ok(Some(r))) => Some(UpdState::Available(r)),
+                Ok(_) | Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(UpdState::Idle),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            },
+            UpdState::Installing(r, rx) => match rx.try_recv() {
+                Ok(Ok(p)) => Some(UpdState::Installed(r.version.clone(), p)),
+                Ok(Err(e)) => Some(UpdState::Failed(r.clone(), format!("{e:#}"))),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(UpdState::Failed(r.clone(), "оновлення перервано".into())),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            },
+            _ => None,
+        };
+        if let Some(n) = next {
+            self.upd = n;
+        }
+    }
+
+    fn update_banner(&mut self, ui: &mut egui::Ui) {
+        let mut act: Option<u8> = None; // 1 оновити, 2 що нового, 3 пізніше, 4 перезапустити
+        let (icon, col, soft, text, buttons): (&str, Color32, Color32, String, &[(&str, u8)]) = match &self.upd {
+            UpdState::Available(r) => (ic::ARROW_CIRCLE_UP, theme::ACCENT_D, theme::ACCENT_SOFT, format!("Доступна нова версія {} (у вас {})", r.version, crate::update::CURRENT), &[("Оновити", 1), ("Що нового", 2), ("Пізніше", 3)]),
+            UpdState::Installing(r, _) => (ic::DOWNLOAD_SIMPLE, theme::ACCENT_D, theme::ACCENT_SOFT, format!("Завантажую версію {}…", r.version), &[]),
+            UpdState::Installed(v, _) => (ic::CHECK_CIRCLE, theme::GREEN, theme::GREEN_SOFT, format!("Версію {v} встановлено. Перезапустіть програму, щоб перейти на неї."), &[("Перезапустити", 4), ("Пізніше", 3)]),
+            UpdState::Failed(_, e) => (ic::WARNING, theme::AMBER, theme::AMBER_SOFT, format!("Не вдалося оновити автоматично: {e}"), &[("Завантажити вручну", 2), ("Закрити", 3)]),
+            _ => return,
+        };
+        egui::Frame::none().fill(soft).rounding(10.0).inner_margin(egui::Margin::symmetric(14.0, 8.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon).size(20.0).color(col));
+                ui.label(theme::b(text).color(col));
+                if matches!(self.upd, UpdState::Installing(..)) {
+                    ui.spinner();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (i, (t, a)) in buttons.iter().enumerate().rev() {
+                        let r = if i == 0 { theme::primary(ui, *t) } else { ui.button(*t) };
+                        if r.clicked() {
+                            act = Some(*a);
+                        }
+                    }
+                });
+            });
+        });
+        ui.add_space(10.0);
+        match act {
+            Some(1) => {
+                if let UpdState::Available(r) = &self.upd {
+                    let r = r.clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ctx = ui.ctx().clone();
+                    let r2 = r.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::update::install(&r2));
+                        ctx.request_repaint();
+                    });
+                    self.upd = UpdState::Installing(r, rx);
+                }
+            }
+            Some(2) => {
+                let page = match &self.upd {
+                    UpdState::Available(r) | UpdState::Failed(r, _) => r.page.clone(),
+                    _ => String::new(),
+                };
+                if !page.is_empty() {
+                    widgets::open_url(&page);
+                }
+            }
+            Some(3) => self.upd = UpdState::Idle,
+            Some(4) => {
+                if let UpdState::Installed(_, p) = &self.upd {
+                    self.provider.stop();
+                    crate::update::restart(p);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.last_beat.elapsed().as_secs() >= 60 {
@@ -331,7 +439,9 @@ impl eframe::App for App {
         self.hotkeys(ctx);
         self.sidebar(ctx);
 
+        self.poll_update();
         egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::BG).inner_margin(egui::Margin { left: 22.0, right: 22.0, top: 14.0, bottom: 10.0 })).show(ctx, |ui| {
+            self.update_banner(ui);
             if self.db.is_none() && self.tab != Tab::Settings {
                 ui.vertical_centered(|ui| {
                     ui.add_space(90.0);

@@ -12,4 +12,5 @@ pub mod logic;
 pub mod model;
 pub mod sync;
 pub mod ui;
+pub mod update;
 pub mod util;
