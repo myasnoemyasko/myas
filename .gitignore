@@ -1,0 +1,11 @@
+/target
+# робочі дані програми — у репозиторій не потрапляють
+/data/
+*.db
+!demo/myas.db
+*.db-journal
+myas-config.json
+myas.lock
+/Списки для бухгалтерії/
+.DS_Store
+Thumbs.db
