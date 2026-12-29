@@ -139,7 +139,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                 row.col(|ui| {
                     let name = s.item(&r.item_id).map(|i| i.name.clone()).unwrap_or_default();
                     ui.label(RichText::new(&r.item_id).size(12.5).color(FAINT));
-                    ui.label(&name).on_hover_text(&name);
+                    label_tip(ui, egui::Label::new(&name), false, &name);
                 });
                 row.col(|ui| {
                     ui.label(b(util::qty(r.qty)));
@@ -231,7 +231,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
         } else if let Some(it) = app.snap.item(&d.item) {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&it.id).color(MUTED));
-                ui.add(egui::Label::new(b(&it.name).size(15.0)).truncate()).on_hover_text(&it.name);
+                label_tip(ui, egui::Label::new(b(&it.name).size(15.0)).truncate(), false, &it.name);
             });
             if d.rid.is_none() && ui.add(egui::Button::new(RichText::new("змінити товар").color(ACCENT)).frame(false)).clicked() {
                 d.pick_mode = true;

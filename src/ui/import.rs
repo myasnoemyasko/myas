@@ -137,7 +137,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                     }
                 });
                 row.col(|ui| {
-                    ui.label(&l.name).on_hover_text(&l.name);
+                    label_tip(ui, egui::Label::new(&l.name), false, &l.name);
                 });
                 row.col(|ui| {
                     ui.label(if l.action == Action::New { String::new() } else { util::qty(l.was) });
@@ -156,7 +156,9 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                     }
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(&l.warn).size(12.5).color(col)).on_hover_text(&l.warn);
+                    if !l.warn.is_empty() {
+                        label_tip(ui, egui::Label::new(RichText::new(&l.warn).size(12.5).color(col)), false, &l.warn);
+                    }
                 });
             });
         });

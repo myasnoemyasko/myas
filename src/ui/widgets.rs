@@ -9,6 +9,23 @@ pub use super::theme::*;
 #[allow(dead_code)]
 pub const BLUE: Color32 = ACCENT_D;
 
+/// Текст з однією підсказкою. Звичайний `Label`, коли не влазить, сам показує повний текст,
+/// і разом з `on_hover_text` підсказок ставало дві. Виділяти й копіювати текст можна, як і раніше.
+pub fn label_tip(ui: &mut egui::Ui, label: egui::Label, click: bool, tip: impl Into<egui::WidgetText>) -> egui::Response {
+    let label = if click { label.sense(egui::Sense::click()) } else { label };
+    let (pos, galley, r) = label.layout_in_ui(ui);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), galley.text()));
+    if ui.is_rect_visible(r.rect) {
+        let color = if click { ui.style().interact(&r).text_color() } else { ui.style().visuals.text_color() };
+        if ui.style().interaction.selectable_labels {
+            egui::text_selection::LabelSelectionState::label_text_selection(ui, &r, pos, galley, color, egui::Stroke::NONE);
+        } else {
+            ui.painter().add(egui::epaint::TextShape::new(pos, galley, color));
+        }
+    }
+    r.on_hover_text(tip)
+}
+
 /// Помилки — вікно по центру; повідомлення «готово» — сповіщення в кутку
 pub fn messages(app: &mut App, ctx: &egui::Context) {
     if let Some(m) = app.info.take() {
@@ -78,7 +95,7 @@ pub fn item_picker(ui: &mut egui::Ui, salt: &str, snap: &Snapshot, query: &mut S
         ui.horizontal(|ui| {
             ui.label(RichText::new(ic::CHECK_CIRCLE).color(GREEN));
             ui.label(RichText::new(&it.id).color(MUTED));
-            ui.add(egui::Label::new(b(&it.name)).truncate()).on_hover_text(&it.name);
+            label_tip(ui, egui::Label::new(b(&it.name)).truncate(), false, &it.name);
         });
     }
     let q = norm(query);

@@ -301,7 +301,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                     let fx = l.pm_fix.is_some();
                     let pinned = l.pinned && pins.contains_key(&l.id);
                     row.col(|ui| {
-                        ui.label(&l.name).on_hover_text(&l.name);
+                        label_tip(ui, egui::Label::new(&l.name), false, &l.name);
                     });
                     row.col(|ui| {
                         let src = l.src();

@@ -64,7 +64,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                         ui.label(small(&d.ts)).on_hover_text(&d.user);
                     });
                     row.col(|ui| {
-                        ui.label(&d.file).on_hover_text(&d.path);
+                        label_tip(ui, egui::Label::new(&d.file), false, &d.path);
                     });
                     row.col(|ui| {
                         ui.label(if d.project.is_empty() { "вільний залишок" } else { &d.project });

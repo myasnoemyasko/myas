@@ -171,3 +171,48 @@ fn replace_base_from_file() {
     assert_eq!(t.app.snap.items.len(), want);
     std::fs::remove_file(&file).unwrap();
 }
+
+/// Наведення на довгу назву показує одну підсказку, а не дві
+#[test]
+fn one_tooltip_on_long_name() {
+    let mut t = T::new("tip");
+    let long = "Дуже довга назва товару, яка точно не поміщається в колонку таблиці ".repeat(5).trim().to_string();
+    t.app.act(|db| {
+        let mut it = db.items()?.into_iter().find(|i| i.qty > 0.0).unwrap();
+        it.name = long.clone();
+        it.category = String::new();
+        db.replace_all(&myas::db::Snapshot { items: vec![it], ..Default::default() })
+    })
+    .unwrap();
+    t.go(Tab::Overview);
+    let p = t.texts.iter().find(|x| x.0.contains("Дуже довга")).unwrap().1.left_center() + vec2(80.0, 0.0);
+    let before = t.texts.iter().filter(|x| x.0.contains("Дуже довга")).count();
+    t.frame(vec![Event::PointerMoved(p)]);
+    for _ in 0..40 {
+        t.frame(vec![]);
+    }
+    let after = t.texts.iter().filter(|x| x.0.contains("Дуже довга")).count();
+    assert_eq!(after - before, 1);
+}
+
+/// Кнопка «Сформувати звіт»: файл є, сума в ньому дорівнює сумі складу
+#[test]
+fn stock_report_button() {
+    use calamine::{open_workbook_auto, Data, Reader};
+    let mut t = T::new("report");
+    t.app.open_files = false;
+    t.go(Tab::Overview);
+    let p = t.texts.iter().find(|x| x.0.contains("Сформувати звіт")).unwrap().1.center();
+    t.click(p);
+    assert!(t.app.error.is_none(), "{:?}", t.app.error);
+    let dir = t.app.db.as_ref().unwrap().path.with_file_name(myas::logic::report::DIR);
+    let f = std::fs::read_dir(&dir).unwrap().flatten().next().unwrap().path();
+    let mut wb = open_workbook_auto(&f).unwrap();
+    let r = wb.worksheet_range("Залишки").unwrap();
+    let last = r.rows().last().unwrap();
+    let items: Vec<_> = t.app.snap.items.iter().filter(|i| i.qty != 0.0).collect();
+    let want: f64 = items.iter().map(|i| i.qty * i.price).sum();
+    assert_eq!(last[0].to_string(), format!("Разом: {} поз.", items.len()));
+    assert!(matches!(last.last().unwrap(), Data::Float(x) if (x - want).abs() < 0.5), "{last:?} {want}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

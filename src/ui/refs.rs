@@ -341,7 +341,7 @@ pub fn journal_ui(app: &mut App, ui: &mut egui::Ui) {
                     ui.label(if e.reference.is_empty() { &e.item_id } else { &e.reference });
                 });
                 row.col(|ui| {
-                    ui.label(&e.details).on_hover_text(&e.details);
+                    label_tip(ui, egui::Label::new(&e.details), false, &e.details);
                 });
             });
         });

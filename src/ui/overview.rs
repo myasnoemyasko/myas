@@ -46,9 +46,13 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     }
     let expired = s.reserves.iter().filter(|r| r.expired(&today)).count();
     let mut go_receipt = false;
+    let mut report = false;
     page_header(ui, ic::SQUARES_FOUR, "Огляд залишків", "Усе, що є на складі: скільки всього, скільки вільно і під які проєкти зарезервовано", |ui| {
         if primary(ui, format!("{}  Прихід", ic::PLUS)).on_hover_text("Ins").clicked() {
             go_receipt = true;
+        }
+        if btn(ui, ic::FILE_XLS, "Сформувати звіт").on_hover_text("Залишки на складі в Excel. Якщо ввімкнено пошук або фільтр — лише показані позиції").clicked() {
+            report = true;
         }
     });
     let mut set_show: Option<usize> = None;
@@ -187,6 +191,33 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         }
     }
 
+    if report {
+        let mut f: Vec<String> = vec![];
+        if !st.search.trim().is_empty() {
+            f.push(format!("пошук «{}»", st.search.trim()));
+        }
+        if !st.project.is_empty() {
+            f.push(if st.project == "—" { "без резерву".into() } else { format!("проєкт «{}»", st.project) });
+        }
+        if st.show != 0 {
+            f.push(SHOW[st.show].to_lowercase());
+        }
+        if !st.cat.is_empty() {
+            f.push(format!("категорія «{}»", st.cat));
+        }
+        let list: Vec<&Item> = items.iter().map(|x| x.0).collect();
+        let company = if app.company == "Myas" { "" } else { app.company.as_str() };
+        match crate::logic::report::make(&app.db.as_ref().unwrap().path, company, &f.join(", "), &list) {
+            Ok((p, sum)) => {
+                app.info = Some(format!("Звіт сформовано, разом {} грн:\n{}", money(sum), p.display()));
+                if app.open_files {
+                    open_path(&p);
+                }
+            }
+            Err(e) => app.error = Some(format!("{e:#}")),
+        }
+    }
+
     let mut toggle: Option<String> = None;
     let mut edit_item: Option<(String, bool)> = None;
     let mut edit_res: Option<String> = None;
@@ -256,14 +287,13 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                         row.col(|ui| {
                             let open = app.ov.expanded.contains(&it.id) || (filtered && !rs.is_empty());
                             let arrow = if rs.is_empty() { "     " } else if open { ic::CARET_DOWN } else { ic::CARET_RIGHT };
-                            let r = ui.add(egui::Label::new(RichText::new(format!("{arrow}  {}", it.name)).color(col)).sense(egui::Sense::click()));
+                            let r = label_tip(ui, egui::Label::new(RichText::new(format!("{arrow}  {}", it.name)).color(col)), true, &it.name);
                             if !rs.is_empty() && r.hovered() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
                             if r.clicked() && !rs.is_empty() {
                                 toggle = Some(it.id.clone());
                             }
-                            r.on_hover_text(&it.name);
                         });
                         row.col(|ui| {
                             ui.label(util::qty(it.qty));
@@ -518,8 +548,8 @@ fn note_cell(ui: &mut egui::Ui, id: &str, note: &str, is_res: bool, edit: &mut O
         }
     } else {
         let txt = if note.is_empty() { RichText::new(ic::CHAT_TEXT).size(14.0).color(egui::Color32::from_rgb(200, 206, 215)) } else { RichText::new(note).size(13.0).color(MUTED) };
-        let r = ui.add(egui::Label::new(txt).truncate().sense(egui::Sense::click()));
-        let r = if note.is_empty() { r.on_hover_text("Додати коментар") } else { r.on_hover_text(format!("{note}\n\n(клік — змінити)")) };
+        let tip = if note.is_empty() { "Додати коментар".to_string() } else { format!("{note}\n\n(клік — змінити)") };
+        let r = label_tip(ui, egui::Label::new(txt).truncate(), true, tip);
         if r.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }

@@ -66,6 +66,8 @@ pub struct App {
     pub focus_search: bool,
     /// позиції, які не брати в списки (лишити на складі) — спільні для «Підбору» й «Видаткової»
     pub excl: std::collections::BTreeSet<String>,
+    /// відкривати створені звіти (у тестах вимкнено)
+    pub open_files: bool,
     frames: u32,
     /// назва компанії в лівій панелі (Налаштування)
     pub company: String,
@@ -120,6 +122,7 @@ impl App {
             toasts: vec![],
             focus_search: false,
             excl: Default::default(),
+            open_files: true,
             frames: 0,
             company: "Myas".into(),
             upd: UpdState::Idle,

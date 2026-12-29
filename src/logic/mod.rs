@@ -5,6 +5,7 @@ pub mod categories;
 pub mod import;
 pub mod lists;
 pub mod pick;
+pub mod report;
 
 use crate::db::{Db, Snapshot};
 use crate::model::*;
