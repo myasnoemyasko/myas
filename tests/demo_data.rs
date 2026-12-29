@@ -366,12 +366,22 @@ fn full_turnover_report() {
     let c = import::Cols { name: 0, flag: 1, val: 2, sheet: String::new() };
     let (r, note) = import::parse_full(&rows, &c);
     assert_eq!(r.iter().map(|x| (x.name.as_str(), x.qty)).collect::<Vec<_>>(), [("Кабель А", 10.0), ("Продано Б", 0.0), ("Панель В", 54.0), ("Канал Г", -1.0), ("Борг Д", -2.0)]);
-    assert_eq!((r[0].price, r[2].price), (10.0, 10.0));
-    assert!(r[0].warn.is_empty() && r[2].warn.contains("46") && r[3].warn.contains("від'ємний") && r[4].warn.contains("від'ємний"));
+    assert_eq!((r[0].price, r[2].price), (10.0, 1000.0 / 54.0));
+    assert!((r.iter().map(|x| x.qty * x.price).sum::<f64>() - 1110.0).abs() < 1e-9);
+    assert!(r[0].warn.is_empty() && r[2].warn.is_empty() && r[3].warn.contains("від'ємний") && r[4].warn.contains("від'ємний"));
     assert!(note.contains("збігається") && !note.contains('⚠'), "{note}");
-    // від'ємний залишок сам не застосовується
-    let snap = myas::demo::snapshot();
-    assert!(import::preview(&snap, &r, 0.01).iter().filter(|l| l.will < 0.0).all(|l| !l.apply && l.is_warn()));
+    // звіт вносимо як є: склад дорівнює звіту до копійки, і повторне внесення нічого не міняє
+    let mut d = Db::open(&tmp("full.db")).unwrap();
+    for _ in 0..2 {
+        let lines = import::preview(&d.snapshot().unwrap(), &r, 0.01);
+        assert!(lines.iter().all(|l| l.apply));
+        let pv = import::Preview { file: "звіт".into(), file_date: "2026-12-29".into(), total: r.len(), lines, full: false, drop_reserves: false, sync_reserves: false, note: String::new(), report_sum: 1110.0 };
+        import::apply(&mut d, &pv).unwrap();
+        let s = d.snapshot().unwrap();
+        assert_eq!(s.items.len(), 4);
+        assert!((s.items.iter().map(|i| i.qty * i.price).sum::<f64>() - 1110.0).abs() < 1e-9);
+        assert!((s.items.iter().map(|i| i.free_sum()).sum::<f64>() - 1110.0).abs() < 1e-9);
+    }
     for x in ["Кабель від 10 до 20 мм", "Кабель 201", "Щит від 12.10"] {
         assert!(!import::is_batch_row(x), "{x}");
     }

@@ -28,6 +28,10 @@ impl Item {
     pub fn free(&self) -> f64 {
         self.qty - self.reserved
     }
+    /// Вартість вільного; від'ємний залишок зі звіту бухгалтерії входить зі своєю сумою
+    pub fn free_sum(&self) -> f64 {
+        if self.qty < 0.0 { self.sum() } else { self.free().max(0.0) * self.price }
+    }
     pub fn sum(&self) -> f64 {
         self.qty * self.price
     }

@@ -165,9 +165,16 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         let pv = app.im.preview.take().unwrap();
         match app.act(|db| import::apply(db, &pv)) {
             Some(a) => {
-                let conflicts = app.snap.items.iter().filter(|i| i.reserved > i.qty + 1e-9).count();
+                let conflicts = app.snap.items.iter().filter(|i| i.reserved > 0.0 && i.reserved > i.qty + 1e-9).count();
+                let base: f64 = app.snap.items.iter().map(|i| i.qty * i.price).sum();
+                let diff = util::r2(base) - util::r2(pv.report_sum);
+                let check = if diff.abs() < 0.005 {
+                    format!("Сума складу {} дорівнює звіту.", money(base))
+                } else {
+                    format!("Сума складу {}, у звіті {}, різниця {}: є позиції, яких немає у звіті або які не відмічено.", money(base), money(pv.report_sum), money(diff))
+                };
                 app.info = Some(format!(
-                    "Імпорт застосовано.\nЗмінено: {}, нових: {}, перейменовано: {}\nВідвантажених резервів закрито: {}{}{}{}",
+                    "Імпорт застосовано.\n{check}\nЗмінено: {}, нових: {}, перейменовано: {}\nВідвантажених резервів закрито: {}{}{}{}",
                     a.changed,
                     a.new,
                     a.renamed,

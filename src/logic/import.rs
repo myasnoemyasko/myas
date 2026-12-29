@@ -77,6 +77,8 @@ pub struct Preview {
     pub sync_reserves: bool,
     /// як прочитано звіт (порожньо для короткого формату)
     pub note: String,
+    /// сума всіх товарів звіту
+    pub report_sum: f64,
 }
 impl Preview {
     /// Скільки резервів указано у звіті
@@ -227,9 +229,7 @@ pub fn parse_full(rows: &[Vec<Data>], c: &Cols) -> (Vec<ReportItem>, String) {
     // позначки резерву пишуть поруч із залишком; у повній відомості — праворуч від останньої колонки
     let mark = closing.map(|(_, k)| k + 1).unwrap_or(c.val + 2);
     let mut out: Vec<ReportItem> = vec![];
-    let mut parts: Vec<Vec<(f64, f64)>> = vec![];
     let mut total = None;
-    let mut open = false; // попередній рядок — товар, до якого належать партії
     let mut i = 0;
     while i + 1 < rows.len() {
         let (a, b) = (&rows[i], &rows[i + 1]);
@@ -241,34 +241,19 @@ pub fn parse_full(rows: &[Vec<Data>], c: &Cols) -> (Vec<ReportItem>, String) {
         let name = cell_str(&get(a, c.name)).trim().to_string();
         let (sum, qty) = (val(a), val(b));
         if is_batch_row(&name) {
-            if open {
-                parts.last_mut().unwrap().push((sum, qty));
-            }
             continue;
         }
-        open = !name.is_empty() && !is_service_row(&name);
         if norm(&name).starts_with("разом") {
             total = Some(sum);
         }
-        if open {
+        if !name.is_empty() && !is_service_row(&name) {
             let price = if qty != 0.0 { sum / qty } else { 0.0 };
             out.push(ReportItem { name, sum, qty, price, reserve: parse_reserve(&cell_str(&get(b, mark)), &cell_str(&get(b, mark + 1)), qty), warn: String::new() });
-            parts.push(vec![]);
         }
     }
-    for (r, p) in out.iter_mut().zip(&parts) {
-        // кількість списали, а суму ні (партію не вказано): ціна «сума / к-сть» була б хибною — беремо з партій
-        let lost: f64 = p.iter().filter(|x| x.1 < 0.0 && x.0.abs() < 0.005).map(|x| -x.1).sum();
-        if lost > 0.0 {
-            let good = p.iter().filter(|x| x.0 > 0.0 && x.1 > 0.0).fold((0.0, 0.0), |s, x| (s.0 + x.0, s.1 + x.1));
-            if good.1 > 0.0 {
-                r.price = good.0 / good.1;
-            }
-            r.warn = format!("⚠ У звіті списано {} без суми — уточни в бухгалтерії; ціну взято з накладних", util::qty(lost));
-        }
-        if r.qty < 0.0 {
-            r.warn = format!("⚠ У звіті від'ємний залишок {} — уточни в бухгалтерії", util::qty(r.qty));
-        }
+    // звіт — константа: кількість і суму беремо як є, лише пояснюємо незвичні рядки
+    for r in out.iter_mut().filter(|r| r.qty < 0.0) {
+        r.warn = format!("У звіті від'ємний залишок {} на суму {}", util::qty(r.qty), util::money(r.sum));
     }
     let note = if closing.is_some() {
         let sum: f64 = out.iter().map(|r| r.sum).sum();
@@ -320,7 +305,7 @@ pub fn preview(s: &Snapshot, report: &[ReportItem], tol: f64) -> Vec<Line> {
         if price_changed {
             w.push(format!("Ціна за од. змінилась: {} → {}", util::money(m.price), util::money(r.price)));
         }
-        Line { apply: r.qty >= 0.0, action, id: m.id.clone(), name: m.name.clone(), was: m.qty, will: r.qty, p_was: m.price, p_will: r.price, reserved: res, warn: w.join("; "), reserve: r.reserve.clone() }
+        Line { apply: true, action, id: m.id.clone(), name: m.name.clone(), was: m.qty, will: r.qty, p_was: m.price, p_will: r.price, reserved: res, warn: w.join("; "), reserve: r.reserve.clone() }
     };
     // 1) точні збіги назва + ціна
     for r in report.iter().filter(|r| r.qty != 0.0) {
@@ -345,7 +330,7 @@ pub fn preview(s: &Snapshot, report: &[ReportItem], tol: f64) -> Vec<Line> {
         }
         let same: Vec<String> = by_name.get(&key).map(|v| v.iter().map(|m| format!("{} ({})", m.id, util::money(m.price))).collect()).unwrap_or_default();
         lines.push(Line {
-            apply: r.qty >= 0.0, action: Action::New, id: String::new(), name: r.name.clone(), was: 0.0, will: r.qty, p_was: 0.0, p_will: r.price, reserved: 0.0, reserve: r.reserve.clone(),
+            apply: true, action: Action::New, id: String::new(), name: r.name.clone(), was: 0.0, will: r.qty, p_was: 0.0, p_will: r.price, reserved: 0.0, reserve: r.reserve.clone(),
             warn: format!("{}{}Якщо це перейменована стара позиція — впиши її ID", if r.warn.is_empty() { String::new() } else { format!("{}. ", r.warn) }, if same.is_empty() { String::new() } else { format!("Є така ж назва з іншою ціною: {}. ", same.join(", ")) }),
         });
     }
@@ -448,10 +433,11 @@ pub fn apply(db: &mut Db, pv: &Preview) -> Result<Applied> {
                         let mut it = m.clone();
                         if act != Action::Same {
                             db.log(&format!("Імпорт: {}", act.label().to_lowercase()), &it.id, &format!("було {} → стало {} · {}", util::qty(it.qty), util::qty(l.will), file_name), &it.id)?;
-                            it.qty = l.will;
-                            it.price = l.p_will;
                             a.changed += 1;
                         }
+                        // і для «Без змін»: ціна в межах допуску теж має дорівнювати звіту до копійки
+                        it.qty = l.will;
+                        it.price = l.p_will;
                         it.updated = label.clone();
                         db.upsert_item(&it)?;
                     }
@@ -515,6 +501,7 @@ pub fn load_preview(db: &Db, path: &Path) -> Result<Preview> {
     if rep.is_empty() {
         bail!("У файлі не знайдено позицій. Формат: назва | БО | сума, наступний рядок | Кіл. | кількість (колонки A–C).");
     }
+    let report_sum = rep.iter().map(|r| r.sum).sum();
     let s = db.snapshot()?;
     let file_date = std::fs::metadata(path)
         .and_then(|m| m.modified())
@@ -529,7 +516,7 @@ pub fn load_preview(db: &Db, path: &Path) -> Result<Preview> {
             l.warn = "Немає у звіті — буде обнулено (так у Налаштуваннях)".into();
         }
     }
-    Ok(Preview { file: path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), file_date, total: rep.len(), lines, full: false, drop_reserves: false, sync_reserves: false, note })
+    Ok(Preview { file: path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), file_date, total: rep.len(), lines, full: false, drop_reserves: false, sync_reserves: false, note, report_sum })
 }
 
 /// Сумарна статистика перегляду

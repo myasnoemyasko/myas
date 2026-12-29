@@ -38,9 +38,9 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         if it.qty != 0.0 || it.reserved > 0.0 {
             n += 1;
         }
-        free_sum += it.free().max(0.0) * it.price;
+        free_sum += it.free_sum();
         res_sum += it.reserved * it.price;
-        if it.reserved > it.qty + 1e-9 {
+        if it.reserved > 0.0 && it.reserved > it.qty + 1e-9 {
             warn += 1;
         }
     }
@@ -139,7 +139,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             let ok = match st.show {
                 1 => it.free() > 0.0,
                 2 => !rs.is_empty(),
-                3 => it.reserved > it.qty + 1e-9,
+                3 => it.reserved > 0.0 && it.reserved > it.qty + 1e-9,
                 4 => rs.iter().any(|r| r.expired(&today)),
                 _ => true,
             };
@@ -171,7 +171,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         let c = if it.category.is_empty() { "Без категорії".to_string() } else { it.category.clone() };
         if c != cur {
             let grp: Vec<_> = items.iter().filter(|(i, _)| (if i.category.is_empty() { "Без категорії" } else { &i.category }) == c).collect();
-            rows.push(RowKind::Cat(c.clone(), grp.len(), grp.iter().map(|(i, _)| i.free().max(0.0) * i.price).sum(), grp.iter().map(|(i, _)| i.reserved * i.price).sum()));
+            rows.push(RowKind::Cat(c.clone(), grp.len(), grp.iter().map(|(i, _)| i.free_sum()).sum(), grp.iter().map(|(i, _)| i.reserved * i.price).sum()));
             cur = c;
         }
         rows.push(RowKind::Item(it, rs.clone()));
@@ -248,7 +248,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                         }
                     }),
                     RowKind::Item(it, rs) => body.row(30.0, |mut row| {
-                        let warn = it.reserved > it.qty + 1e-9;
+                        let warn = it.reserved > 0.0 && it.reserved > it.qty + 1e-9;
                         let col = if warn { RED } else { TEXT };
                         row.col(|ui| {
                             ui.label(RichText::new(&it.id).size(12.5).color(if warn { RED } else { MUTED }));
