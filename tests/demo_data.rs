@@ -333,3 +333,46 @@ fn full_report_with_reserves() {
     assert_eq!(act.len(), 1);
     assert_eq!((act[0].rid.as_str(), act[0].qty, act[0].project.as_str()), (r.rid.as_str(), 1.0, r.project.as_str()));
 }
+
+/// Повна оборотно-сальдова відомість: початок, обороти, кінець і накладні під кожним товаром
+#[test]
+fn full_turnover_report() {
+    use calamine::Data;
+    let e = || Data::Empty;
+    let s = |x: &str| if x.is_empty() { Data::Empty } else { Data::String(x.into()) };
+    let n = |x: f64| if x == 0.0 { Data::Empty } else { Data::Float(x) };
+    let mut rows = vec![
+        vec![s("Рахунок"), s("Показ-\nники"), s("Сальдо на початок періоду"), e(), s("Обороти за період"), e(), s("Сальдо на кінець періоду"), e(), e()],
+        vec![s("Номенклатура"), e(), s("Дебет"), s("Кредит"), s("Дебет"), s("Кредит"), s("Дебет"), e(), s("Кредит")],
+    ];
+    // назва, сума/к-сть: початок, кінець (дебет), кінець (кредит)
+    let mut add = |name: &str, start: (f64, f64), end: (f64, f64), credit: (f64, f64)| {
+        rows.push(vec![s(name), s("БО"), n(start.0), e(), e(), e(), n(end.0), e(), n(credit.0)]);
+        rows.push(vec![e(), s("Кіл."), n(start.1), e(), e(), e(), n(end.1), e(), n(credit.1)]);
+    };
+    let z = (0.0, 0.0);
+    let doc = "Надходження товарів і послуг 0000-000001 від 01.02.2025 10:00:00";
+    add("201", (1.0, 1.0), (1.0, 1.0), z);
+    add("Кабель А", (500.0, 50.0), (100.0, 10.0), z);
+    add(doc, (500.0, 50.0), (100.0, 10.0), z);
+    add("Продано Б", (70.0, 7.0), z, z);
+    add(doc, (70.0, 7.0), z, z);
+    add("Панель В", z, (1000.0, 54.0), z);
+    add("<...>", z, (0.0, -46.0), z);
+    add(doc, z, (1000.0, 100.0), z);
+    add("Канал Г", z, (30.0, -1.0), z);
+    add("Борг Д", z, z, (20.0, 2.0));
+    add("Разом", (1.0, 1.0), (1110.0, 61.0), z);
+    let c = import::Cols { name: 0, flag: 1, val: 2, sheet: String::new() };
+    let (r, note) = import::parse_full(&rows, &c);
+    assert_eq!(r.iter().map(|x| (x.name.as_str(), x.qty)).collect::<Vec<_>>(), [("Кабель А", 10.0), ("Продано Б", 0.0), ("Панель В", 54.0), ("Канал Г", -1.0), ("Борг Д", -2.0)]);
+    assert_eq!((r[0].price, r[2].price), (10.0, 10.0));
+    assert!(r[0].warn.is_empty() && r[2].warn.contains("46") && r[3].warn.contains("від'ємний") && r[4].warn.contains("від'ємний"));
+    assert!(note.contains("збігається") && !note.contains('⚠'), "{note}");
+    // від'ємний залишок сам не застосовується
+    let snap = myas::demo::snapshot();
+    assert!(import::preview(&snap, &r, 0.01).iter().filter(|l| l.will < 0.0).all(|l| !l.apply && l.is_warn()));
+    for x in ["Кабель від 10 до 20 мм", "Кабель 201", "Щит від 12.10"] {
+        assert!(!import::is_batch_row(x), "{x}");
+    }
+}

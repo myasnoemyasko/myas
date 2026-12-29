@@ -7,6 +7,7 @@
 //! - [`ui`]     — інтерфейс (egui). Логіку не містить — лише викликає `logic`.
 
 pub mod backup;
+pub mod swap;
 pub mod db;
 pub mod demo;
 pub mod logic;

@@ -146,3 +146,28 @@ fn every_page_draws() {
         assert!(t.app.error.is_none() && t.texts.len() > 10);
     }
 }
+
+/// Новий комп'ютер: порожня база → вибрали файл → підтвердили → у програмі дані з файлу
+#[test]
+fn replace_base_from_file() {
+    let mut t = T::new("swap");
+    let file = std::env::temp_dir().join(format!("myas-ui-swap-src-{}.db", std::process::id()));
+    std::fs::copy(&t.app.db.as_ref().unwrap().path, &file).unwrap();
+    let want = t.app.snap.items.len();
+    t.app.act(|db| db.replace_all(&Default::default())).unwrap();
+    assert!(t.app.snap.items.is_empty());
+    let pick = |t: &mut T| {
+        t.app.st.swap = Some(myas::swap::check(t.app.db.as_ref().unwrap(), &file).unwrap());
+        t.go(Tab::Settings);
+    };
+    pick(&mut t);
+    let no = t.texts.iter().find(|x| x.0.contains("Скасувати")).unwrap().1.center();
+    t.click(no);
+    assert!(t.app.st.swap.is_none() && t.app.snap.items.is_empty());
+    pick(&mut t);
+    let yes = t.find("Так, замінити", 0);
+    t.click(yes);
+    assert!(t.app.error.is_none() && t.app.st.swap.is_none());
+    assert_eq!(t.app.snap.items.len(), want);
+    std::fs::remove_file(&file).unwrap();
+}

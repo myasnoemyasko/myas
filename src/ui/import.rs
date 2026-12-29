@@ -15,7 +15,7 @@ pub struct State {
 pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let mut open = false;
     let has = app.im.preview.is_some();
-    page_header(ui, ic::FILE_ARROW_DOWN, "Звіт бухгалтерії", "Формат «Склад актуально»: назва | БО | сума, нижче | Кіл. | кількість. Зміни застосовуються лише після підтвердження", |ui| {
+    page_header(ui, ic::FILE_ARROW_DOWN, "Звіт бухгалтерії", "Залишки по рахунку або повна оборотно-сальдова відомість (рядки БО і Кіл.). Зміни застосовуються лише після підтвердження", |ui| {
         if has {
             if primary(ui, format!("{}  Відкрити інший звіт…", ic::FOLDER_OPEN)).clicked() {
                 open = true;
@@ -63,6 +63,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         kpi(ui, w, ic::MINUS_CIRCLE, "Зникли зі звіту", &gone.to_string(), MUTED, GRAY_SOFT);
         kpi(ui, w, ic::WARNING, "Попередження", &warn.to_string(), if warn > 0 { RED } else { GREEN }, if warn > 0 { RED_SOFT } else { GREEN_SOFT });
     });
+    if !pv.note.is_empty() {
+        ui.add_space(8.0);
+        ui.label(if pv.note.contains('⚠') { RichText::new(&pv.note).color(RED) } else { muted(&pv.note) });
+    }
     ui.add_space(10.0);
     let only = *only_changes;
     let idx: Vec<usize> = (0..pv.lines.len()).filter(|&i| !only || pv.lines[i].action != Action::Same).collect();

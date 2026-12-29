@@ -172,12 +172,7 @@ impl App {
                 match Db::open(&self.provider.db_path()) {
                     Ok(db) => {
                         self.db = Some(db);
-                        self.reload();
-                        self.status = self.provider.describe();
-                        self.pk.init(self.db.as_ref().unwrap());
-                        self.st.load_db(self.db.as_ref().unwrap());
-                        self.excl = self.db.as_ref().unwrap().setting("excluded_items").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-                        self.company = self.db.as_ref().unwrap().setting("company").filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "Myas".into());
+                        self.load_base();
                     }
                     Err(e) => self.error = Some(format!("{e:#}")),
                 }
@@ -186,6 +181,40 @@ impl App {
                 self.error = Some(format!("{e:#}"));
                 self.tab = Tab::Settings;
             }
+        }
+    }
+
+    /// Перечитати все, що залежить від бази
+    fn load_base(&mut self) {
+        self.reload();
+        self.status = self.provider.describe();
+        let Some(db) = &self.db else { return };
+        self.pk.init(db);
+        self.st.load_db(db);
+        self.excl = db.setting("excluded_items").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        self.company = db.setting("company").filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "Myas".into());
+    }
+
+    /// Замінити базу перевіреним файлом; незавершені форми й перегляди стосувалися старої бази — скидаємо
+    pub fn swap_base(&mut self, c: &crate::swap::Candidate) {
+        let Some(db) = self.db.as_mut() else { return };
+        match crate::swap::apply(db, c) {
+            Ok(saved) => {
+                self.ov = Default::default();
+                self.rs = Default::default();
+                self.rc = Default::default();
+                self.ls = Default::default();
+                self.im = Default::default();
+                self.pk = Default::default();
+                self.rf = Default::default();
+                self.dc = Default::default();
+                self.reserve_dlg = None;
+                self.item_dlg = None;
+                self.history = None;
+                self.load_base();
+                self.info = Some(format!("Базу замінено: позицій {}, у наявності {}, активних резервів {}.\n\nПопередню базу збережено:\n{}", c.items, c.in_stock, c.reserves, saved.display()));
+            }
+            Err(e) => self.error = Some(format!("{e:#}")),
         }
     }
 

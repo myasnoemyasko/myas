@@ -22,6 +22,8 @@ pub struct State {
     pub zero_missing: bool,
     pub company: String,
     pub demo_confirm: bool,
+    /// вибраний файл бази, що чекає підтвердження
+    pub swap: Option<crate::swap::Candidate>,
     pub update_check: bool,
 }
 impl State {
@@ -258,12 +260,20 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         });
-        // ── резервна копія
+        // ── база й резервна копія
         ui.add_space(10.0);
-        section(ui, "Резервна копія", |ui| {
+        section(ui, "База даних і резервна копія", |ui| {
             let path = app.db.as_ref().unwrap().path.clone();
             ui.label(small(format!("База: {}", path.display())));
             ui.horizontal(|ui| {
+                if btn(ui, ic::DATABASE, "Замінити базу з файлу…").on_hover_text("Вибрати файл бази (.db), наприклад одну з копій. Програма покаже, що в ньому, і спитає підтвердження").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("База Myas", &["db"]).pick_file() {
+                        match crate::swap::check(app.db.as_ref().unwrap(), &p) {
+                            Ok(c) => app.st.swap = Some(c),
+                            Err(e) => app.error = Some(format!("{e:#}")),
+                        }
+                    }
+                }
                 if btn(ui, ic::ARCHIVE, "Створити копію бази").clicked() {
                     let dst = path.with_file_name(format!("myas-копія-{}.db", chrono::Local::now().format("%Y-%m-%d_%H-%M")));
                     match std::fs::copy(&path, &dst) {
@@ -297,6 +307,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     });
+    swap_window(app, ui.ctx());
     if app.st.demo_confirm {
         let mut keep = true;
         egui::Window::new(b(format!("{}  Демо-дані", ic::FLASK))).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ui.ctx(), |ui| {
@@ -322,6 +333,43 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         if !keep {
             app.st.demo_confirm = false;
         }
+    }
+}
+
+fn swap_window(app: &mut App, ctx: &egui::Context) {
+    let Some(c) = app.st.swap.take() else { return };
+    let now = app.db.as_ref().map(crate::swap::current).unwrap_or_default();
+    let (mut yes, mut no) = (false, false);
+    egui::Window::new(b(format!("{}  Замінити базу?", ic::DATABASE))).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        ui.label(small(c.src.display().to_string()));
+        ui.add_space(6.0);
+        egui::Grid::new("swap_grid").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
+            for (t, a, z) in [
+                ("", "Зараз".to_string(), "У файлі".to_string()),
+                ("Позицій", now.0.to_string(), c.items.to_string()),
+                ("У наявності", now.1.to_string(), c.in_stock.to_string()),
+                ("Активних резервів", now.2.to_string(), c.reserves.to_string()),
+                ("Останній запис", now.3.clone(), c.last.clone()),
+            ] {
+                ui.label(small(t));
+                ui.label(a);
+                ui.label(b(z));
+                ui.end_row();
+            }
+        });
+        ui.add_space(6.0);
+        ui.label("Усі дані програми стануть такими, як у цьому файлі.");
+        ui.label(small(format!("Поточну базу буде збережено в папку «{}». Вибраний файл не змінюється.", crate::swap::SAFE_DIR)));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            yes = primary(ui, "Так, замінити").clicked();
+            no = btn(ui, ic::ARROW_U_UP_LEFT, "Скасувати").clicked();
+        });
+    });
+    if yes {
+        app.swap_base(&c);
+    } else if !no {
+        app.st.swap = Some(c);
     }
 }
 
