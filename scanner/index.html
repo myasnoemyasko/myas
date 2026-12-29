@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Сканування документів</title>
+<style>
+:root{--bg:#f2f4f1;--card:#fff;--ink:#17211b;--mut:#5a695f;--line:#d5ddd7;--acc:#17653f;--accink:#fff;--warn:#7d4a00;--warnbg:#fff1d6;--warnln:#dfa43c;--bad:#a4281c;--sel:#e2eee6;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#121814;--card:#1b231e;--ink:#e8eee9;--mut:#a0b1a6;--line:#344139;--acc:#63c492;--accink:#0b1710;--warn:#f3c579;--warnbg:#362b15;--warnln:#94703a;--bad:#ff9b8e;--sel:#24372b;color-scheme:dark}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit}
+button{padding:8px 14px;border-radius:7px;border:1px solid var(--line);background:var(--card);cursor:pointer}
+button:hover:not(:disabled){border-color:var(--acc)}
+button:disabled{opacity:.45;cursor:default}
+.main{background:var(--acc);color:var(--accink);border-color:var(--acc);font-weight:600;padding:10px 20px}
+.link{border:0;background:none;padding:2px 0;color:var(--acc);text-decoration:underline;text-underline-offset:3px;font-size:13px}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+header{display:flex;align-items:center;gap:10px;padding:10px 18px;border-bottom:1px solid var(--line);background:var(--card)}
+h1{font-size:17px;margin:0 auto 0 0;font-weight:600}
+#where{max-width:38vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mut);font-size:13px}
+main{flex:1;min-height:0;display:grid;grid-template-columns:264px minmax(360px,440px) 1fr}
+main.start{grid-template-columns:1fr}
+main.start #form,main.start #view{display:none}
+main.start #list{border:0;display:grid;place-items:center;padding:32px}
+main.start #drop{width:min(620px,100%);padding:64px 32px;font-size:16px}
+main.start #drop b{font-size:24px;margin-bottom:8px}
+main.start #items{display:none}
+#list{border-right:1px solid var(--line);overflow:auto;padding:12px}
+#drop{border:2px dashed var(--line);border-radius:12px;padding:16px 12px;text-align:center;color:var(--mut);margin-bottom:12px;width:100%;background:none}
+#drop b{color:var(--ink);display:block}
+body.over #drop{border-color:var(--acc);background:var(--sel)}
+.it{display:block;width:100%;text-align:left;border-color:transparent;background:none;padding:9px 10px;margin-bottom:3px}
+.it.on{background:var(--sel)}
+.it span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.it small{color:var(--mut)}
+.w{color:var(--warn)!important}.ok{color:var(--acc)!important}
+#form{overflow:auto;padding:18px 20px;border-right:1px solid var(--line)}
+.f{margin:0 0 14px;position:relative}
+.f>label{display:block;font-weight:600;font-size:13px;margin-bottom:4px}
+.f em{font-style:normal;font-weight:400;color:var(--warn);float:right}
+input,select{display:block;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--card)}
+.chk input,.chk select{border-color:var(--warnln);background:var(--warnbg)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.seg{display:flex;margin-bottom:14px;border:1px solid var(--line);border-radius:8px;padding:3px;background:var(--card)}
+.seg button{flex:1;border:0;background:none;padding:6px}
+.seg [aria-pressed=true]{background:var(--sel);font-weight:600}
+.pop{position:absolute;z-index:5;left:0;right:0;top:100%;margin:4px 0 0;padding:4px;list-style:none;max-height:290px;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px #0003}
+.pop li{padding:7px 9px;border-radius:5px;cursor:pointer;overflow-wrap:anywhere}
+.pop li small{color:var(--mut);display:block}
+.pop li.on,.pop li:hover{background:var(--sel)}
+.pop li.new{color:var(--acc);font-weight:600}
+.box{border:1px solid var(--acc);border-radius:9px;padding:14px;margin-bottom:14px}
+.box p{margin:0 0 10px;font-weight:600}
+.fin{border-top:1px solid var(--line);padding-top:16px}
+.note{background:var(--warnbg);color:var(--warn);padding:9px 11px;border-radius:7px;margin-bottom:14px;overflow-wrap:anywhere}
+.acts{display:flex;gap:8px;flex-wrap:wrap}
+#err{color:var(--bad);min-height:1.4em;margin-top:8px;overflow-wrap:anywhere}
+.path{color:var(--mut);font-size:13px;overflow-wrap:anywhere;margin:-6px 0 16px}
+#view{min-width:0}
+#view iframe{width:100%;height:100%;border:0;display:block}
+#view .pic{height:100%;overflow:auto;padding:12px}
+#view img{max-width:100%;display:block;margin:auto}
+#view .pic.z img{max-width:none}
+.empty{color:var(--mut);padding:36px 24px;max-width:46ch}
+.done b{display:block;margin:4px 0 16px;overflow-wrap:anywhere}
+/* усередині програми складу: її кольори, без власного заголовка */
+:root.embed{--bg:#f3f5f9;--card:#fff;--ink:#1f2937;--mut:#5b6472;--line:#e2e7ee;--acc:#2158c8;--accink:#fff;--warn:#7d4a00;--warnbg:#fff1d6;--warnln:#dfa43c;--bad:#cf222e;--sel:#e8effd;color-scheme:light}
+.embed h1,.embed #base{display:none}
+.embed #where{margin-right:auto;max-width:60vw}
+</style>
+<script>if(new URLSearchParams(location.search).has("embed"))document.documentElement.classList.add("embed")</script>
+</head>
+<body>
+<header>
+  <h1>Сканування документів</h1>
+  <span id="where"></span>
+  <button id="base">Змінити папку</button>
+  <button id="open">Відкрити базу</button>
+  <button id="undo" disabled>Скасувати останнє</button>
+</header>
+<main class="start">
+  <section id="list" aria-label="Документи">
+    <button id="drop"><b>Перетягніть документи сюди</b>або натисніть, щоб вибрати файли</button>
+    <input type="file" id="file" multiple hidden>
+    <div id="items"></div>
+  </section>
+  <section id="form" aria-label="Дані документа"></section>
+  <section id="view" aria-label="Перегляд документа"></section>
+</main>
+<script>
+const T="__TOKEN__",$=s=>document.querySelector(s);
+let S={items:[],contractors:[],types:{},other:[]},cur=null,drawn="",draft={};
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function api(p,b,h){
+  const r=await fetch(p,{method:b===undefined?"GET":"POST",headers:{"X-Token":T,...h},body:b===undefined?undefined:(h?b:JSON.stringify(b))});
+  const j=await r.json(); if(!r.ok) throw Object.assign(Error(j.error||"Помилка"),j); return j;
+}
+const need=i=>["contractor","type","number","date"].filter(k=>!(i.sure||[]).includes(k));
+const short=f=>f.replace(/^(\d{7,12}|Без ЄДРПОУ)\s+/,"").replace(/^(ТОВ|ПП|ТДВ|ФГ|ПОГ|ПрАТ|АТ)\s+(?=«)/,"").replace(/\([^)]*\)|[«»]/g,"").replace(/\s+/g," ").replace(/^[ -]+|[ -]+$/g,"");
+const clean=s=>s.replace(/[\\/:*?"<>|_]/g,"-").replace(/^[ .]+|[ .]+$/g,"");
+const nrm=s=>s.toLowerCase().replace(/[«»"'’ʼ().\-]/g," ").replace(/\s+/g," ").trim();
+function say(m){const e=$("#err");if(e)e.textContent=m;else{const w=$("#where");w.textContent=m;w.classList.add("w");say.t=Date.now()+6000}}
+function list(){
+  $("main").classList.toggle("start",!S.items.length);
+  if(!(say.t>Date.now())){const w=$("#where");w.classList.toggle("w",!S.baseOk);w.textContent=S.baseOk?S.base:"Спершу натисніть «Змінити папку» й оберіть папку бази документів або порожню папку";if(w.title!=S.base)w.title=S.base}
+  $("#items").innerHTML=[...S.items.filter(i=>i.status!="saved"),...S.items.filter(i=>i.status=="saved").reverse()].map(i=>{
+    let s="Читаю…",c="";
+    if(i.status=="ready"){const n=need(i).length;s=i.dup?"Уже є в базі":n?"Перевірте поля: "+n:"Готово до збереження";c=i.dup||n?"w":"ok"}
+    if(i.status=="saved"){s="Збережено";c="ok"}
+    return `<button class="it ${i.id==cur?"on":""}" data-id="${i.id}" title="${esc(i.orig)}"><span>${esc(i.saved?i.saved.split("/").pop():i.orig)}</span><small class="${c}">${s}</small></button>`}).join("");
+}
+function view(i,ext){
+  const v=$("#view"),src=`/api/file?id=${i.id}&t=${T}`;if(v.dataset.k==i.id)return;v.dataset.k=i.id;
+  v.innerHTML=ext=="pdf"?`<iframe title="Документ" src="${src}#navpanes=0&view=FitH"></iframe>`:/^(jpe?g|png|webp|bmp)$/.test(ext)?`<div class="pic"><img alt="Документ" title="Натисніть, щоб збільшити" src="${src}"></div>`:`<div class="empty">Перегляду для файлів .${esc(ext)} немає. Звірте дані з оригіналом.</div>`;
+  const p=v.querySelector(".pic");if(p)p.onclick=()=>p.classList.toggle("z");
+}
+function form(force){
+  const i=S.items.find(x=>x.id==cur),k=i?i.id+i.status:"-";
+  if(!force&&k==drawn)return;drawn=k;
+  const f=$("#form");
+  if(!i){f.innerHTML=`<div class="empty">Оберіть документ у списку ліворуч.</div>`;$("#view").innerHTML="";$("#view").dataset.k="";return}
+  const ext=i.orig.includes(".")?i.orig.split(".").pop().toLowerCase():"";view(i,ext);f.scrollTop=0;
+  if(i.status=="reading"){f.innerHTML=`<div class="empty">Читаю документ. Скан може зайняти до пів хвилини.</div>`;return}
+  if(i.status=="saved"){f.innerHTML=`<div class="done"><span class="ok">Збережено</span><b>${esc(i.saved)}</b><button id="show">Показати в папці</button></div>`;$("#show").onclick=()=>api("/api/open",{id:i.id}).catch(e=>say(e.message));return}
+  const d=draft[i.id]??={mode:"k",type:i.type,number:i.number,date:i.date,contractor:i.contractor,folder:"",other:"",name:null,ok:{}};
+  const bad=k=>!i.sure.includes(k)&&!d.ok[k];
+  const F=(k,id,t,h)=>`<div class="f ${bad(k)?"chk":""}" data-k="${k}"><label for="${id}">${t}${bad(k)?"<em>перевірте</em>":""}</label>${h}</div>`;
+  const opt=(a,v)=>a.map(x=>`<option value="${esc(x)}" ${x==v?"selected":""}>${esc(x)}</option>`).join("");
+  f.innerHTML=(i.error?`<div class="note">${esc(i.error)} Заповніть поля вручну.</div>`:"")+
+   (i.dup?`<div class="note">Такий самий файл уже є в базі:<br>${esc(i.dup)}</div>`:"")+
+   (i.how=="скан"&&!i.error?`<div class="note">Це скан. Звірте номер і дату з документом праворуч.</div>`:"")+
+   `<div class="seg" role="group" aria-label="Куди зберегти"><button data-m="k">Контрагент</button><button data-m="o">Інша папка бази</button></div>
+   <div id="mk">`+F("contractor","c","Контрагент",`<input id="c" role="combobox" aria-expanded="false" aria-controls="pop" autocomplete="off" value="${esc(d.contractor)}" placeholder="Назва або ЄДРПОУ"><ul class="pop" id="pop" role="listbox" hidden></ul>`)+
+   `<div class="box" id="newc" hidden><p>Новий контрагент</p><div class="f"><label for="nc">ЄДРПОУ або код ФОП</label><input id="nc" inputmode="numeric" value="${esc(i.new_code)}"></div><div class="f"><label for="nn">Повна назва</label><input id="nn" value="${esc(i.new_name)}" placeholder="ТОВ «Назва»"></div><div class="acts"><button id="addc">Створити контрагента</button><button id="nox">Закрити</button></div></div></div>
+   <div id="mo" class="f"><label for="o">Папка бази</label><select id="o"><option value="">Оберіть папку</option>${opt(S.other,d.other)}</select></div>`+
+   F("type","t","Тип документа",`<select id="t">${opt(Object.keys(S.types),d.type)}</select>`)+
+   `<div class="two">${F("number","n","Номер",`<input id="n" value="${esc(d.number)}">`)}${F("date","d","Дата документа",`<input id="d" type="date" value="${esc(d.date)}">`)}</div>
+   <div class="fin"><div class="f" id="fw"><label for="fo">Папка контрагента</label><select id="fo">${opt([...new Set(Object.values(S.types))].sort(),d.folder||S.types[d.type])}</select></div>
+   <div class="f"><label for="nm">Назва файлу</label><input id="nm"><button class="link" id="auto" hidden>Повернути автоматичну назву</button></div><div class="path" id="rp"></div>
+   <div class="acts"><button class="main" id="save">Зберегти в базу</button><button id="later">Відкласти</button></div><div id="err" role="alert"></div></div>`;
+  let force2=false;
+  const autoName=()=>[d.date||"без-дати",d.type,clean(d.number.replace(/\s+/g,""))||"без-номера",...(d.mode=="k"?[clean(short(d.contractor))||"невідомо"]:[])].join("_");
+  const upd=()=>{
+    d.type=$("#t").value;d.number=$("#n").value;d.date=$("#d").value;d.other=$("#o").value;
+    const k=d.mode=="k",ok=k?S.contractors.includes(d.contractor):!!d.other;
+    f.querySelectorAll("[data-m]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.m==d.mode));
+    $("#mk").hidden=!k;$("#fw").hidden=!k;$("#mo").hidden=k;
+    if(!d.folder)$("#fo").value=S.types[d.type];
+    if(d.name===null)$("#nm").value=autoName();
+    $("#auto").hidden=d.name===null;
+    $("#rp").textContent=ok?(k?`01_Контрагенти / ${d.contractor} / ${$("#fo").value}`:d.other.replace(/\//g," / "))+` / ${$("#nm").value}`+(ext?"."+ext:""):k?"Оберіть контрагента або створіть нового":"Оберіть папку";
+    $("#save").disabled=!ok;force2=false;$("#save").textContent="Зберегти в базу";
+  };
+  const seen=el=>{const b=el.closest("[data-k]");if(b){d.ok[b.dataset.k]=1;b.classList.remove("chk");b.querySelector("em")?.remove()}};
+  // список контрагентів
+  const c=$("#c"),pop=$("#pop");let rows=[],at=-1;
+  const close=()=>{pop.hidden=true;c.setAttribute("aria-expanded",false);at=-1};
+  const pick=v=>{close();if(v===null){$("#newc").hidden=false;if(!$("#nn").value&&c.value&&!S.contractors.includes(c.value))$("#nn").value=c.value;$("#nc").focus();return}
+    d.contractor=c.value=v;$("#newc").hidden=true;seen(c);upd()};
+  const openPop=()=>{
+    const q=S.contractors.includes(c.value)?"":nrm(c.value),w=q.split(" ").filter(Boolean),hint=new Map(i.options.map(o=>[o.name,o.why]));
+    rows=S.contractors.filter(x=>w.every(y=>nrm(x).includes(y)));
+    if(!q)rows=[...[...hint.keys()].filter(x=>rows.includes(x)),...rows.filter(x=>!hint.has(x))];
+    pop.innerHTML=rows.map((x,n)=>`<li role="option" data-n="${n}">${esc(x)}${!q&&hint.has(x)?`<small>Знайдено в документі: ${esc(hint.get(x))}</small>`:""}</li>`).join("")+`<li role="option" class="new" data-n="${rows.length}">Створити нового контрагента</li>`;
+    pop.hidden=false;c.setAttribute("aria-expanded",true);at=-1};
+  c.onfocus=()=>{c.select();openPop()};c.onclick=()=>{if(pop.hidden)openPop()};
+  c.oninput=()=>{d.contractor=c.value;openPop();upd()};
+  c.onblur=()=>setTimeout(close,150);
+  c.onkeydown=e=>{
+    if(e.key=="ArrowDown"||e.key=="ArrowUp"){e.preventDefault();if(pop.hidden)openPop();const n=rows.length+1;at=(at+(e.key=="ArrowDown"?1:n-1)+(at<0&&e.key=="ArrowUp"?1:0))%n;
+      [...pop.children].forEach((l,x)=>{l.classList.toggle("on",x==at);l.setAttribute("aria-selected",x==at)});pop.children[at].scrollIntoView({block:"nearest"})}
+    else if(e.key=="Enter"&&!pop.hidden){e.preventDefault();const n=at<0&&rows.length==1?0:at;if(n>=0)pick(n<rows.length?rows[n]:null)}
+    else if(e.key=="Escape")close()};
+  pop.onmousedown=e=>{e.preventDefault();const l=e.target.closest("li");if(l)pick(+l.dataset.n<rows.length?rows[+l.dataset.n]:null)};
+  if(!d.contractor&&(i.new_name||i.new_code))$("#newc").hidden=false;
+  f.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>{d.mode=b.dataset.m;upd()});
+  ["t","n","d"].forEach(x=>$("#"+x).oninput=e=>{seen(e.target);upd()});
+  $("#o").oninput=upd;$("#fo").oninput=()=>{d.folder=$("#fo").value;upd()};
+  $("#nm").oninput=()=>{d.name=$("#nm").value;upd()};
+  $("#auto").onclick=()=>{d.name=null;upd()};
+  const run=async fn=>{if($("#err"))$("#err").textContent="";try{await fn()}catch(e){say(e.message)}};
+  $("#nox").onclick=()=>$("#newc").hidden=true;
+  $("#addc").onclick=()=>run(async()=>{const r=await api("/api/contractor",{code:$("#nc").value,name:$("#nn").value});await load();pick(r.name)});
+  $("#save").onclick=()=>run(async()=>{
+    const b=$("#save");b.disabled=true;
+    try{await api("/api/save",{id:i.id,type:d.type,number:d.number,date:d.date,contractor:d.mode=="k"?d.contractor:"",folder:d.folder,other:d.mode=="o"?d.other:"",name:d.name===null?(d.mode=="o"?autoName():""):d.name,force:force2})}
+    catch(e){b.disabled=false;if(e.dup){force2=true;b.textContent="Усе одно зберегти копію";throw Error("Такий самий файл уже є в базі: "+e.dup)}throw e}
+    delete draft[i.id];cur=(S.items.find(x=>x.id!=i.id&&x.status=="ready")||i).id;await load()});
+  $("#later").onclick=()=>run(async()=>{await api("/api/later",{id:i.id});delete draft[i.id];cur=null;await load()});
+  upd();
+}
+async function load(){
+  S=await api("/api/state");$("#undo").disabled=!S.undo;
+  if(!S.items.some(i=>i.id==cur))cur=(S.items.find(i=>i.status!="saved")||S.items[0]||{}).id||null;
+  list();form();
+}
+async function send(fs){const bad=[];for(const f of fs){try{const r=await api("/api/upload",f,{"X-Name":encodeURIComponent(f.name)});const c=S.items.find(i=>i.id==cur);if(!c||c.status=="saved")cur=r.id;await load()}catch(e){bad.push(f.name+": "+(e.message=="Failed to fetch"?"це папка або файл недоступний":e.message))}}if(bad.length)say(bad.join("; "))}
+$("#items").onclick=e=>{const b=e.target.closest("[data-id]");if(b){cur=b.dataset.id;list();form()}};
+$("#drop").onclick=()=>$("#file").click();
+$("#file").onchange=e=>{const fs=[...e.target.files];e.target.value="";send(fs)};
+$("#undo").onclick=()=>api("/api/undo",{}).then(r=>{drawn="";cur=r.id||cur;return load()}).catch(e=>say(e.message));
+$("#open").onclick=()=>api("/api/open",{}).catch(e=>say(e.message));
+$("#base").onclick=()=>api("/api/base",{}).then(()=>{drawn="";return load()}).catch(e=>{list();say(e.message)});
+let dn=0;
+addEventListener("dragenter",()=>{dn++;document.body.classList.add("over")});
+addEventListener("dragleave",()=>{if(--dn<=0){dn=0;document.body.classList.remove("over")}});
+addEventListener("dragover",e=>e.preventDefault());
+addEventListener("drop",e=>{e.preventDefault();dn=0;document.body.classList.remove("over");send([...e.dataTransfer.files])});
+(async function tick(){try{await load()}catch(e){}setTimeout(tick,S.items.some(i=>i.status=="reading")?800:3000)})();
+</script>
+</body>
+</html>

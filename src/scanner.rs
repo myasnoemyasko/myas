@@ -34,10 +34,12 @@ impl Server {
 
 /// Запустити й дочекатися готовності (викликати не з потоку інтерфейсу).
 /// Програма сама завершиться, коли закриється Myas: вона стежить за `--parent`.
-pub fn start(exe: &Path) -> Result<Server> {
+/// `own` — (назва, коди) власної компанії: у документах вона є завжди, але це не контрагент.
+pub fn start(exe: &Path, own: &(String, String)) -> Result<Server> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     let mut cmd = Command::new(exe);
     cmd.arg("--no-window").arg(format!("--port={port}")).arg(format!("--parent={}", std::process::id()));
+    cmd.env("MYAS_OWN_NAME", &own.0).env("MYAS_OWN_CODES", &own.1);
     if let Some(d) = exe.parent() {
         cmd.current_dir(d);
     }

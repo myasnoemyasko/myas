@@ -29,12 +29,12 @@ impl State {
     pub fn new() -> State {
         State { exe: scanner::find(), ..Default::default() }
     }
-    fn begin(&mut self, ctx: &egui::Context) {
+    fn begin(&mut self, ctx: &egui::Context, own: (String, String)) {
         let Some(exe) = self.exe.clone() else { return };
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(scanner::start(&exe));
+            let _ = tx.send(scanner::start(&exe, &own));
             ctx.request_repaint();
         });
         self.phase = Phase::Starting(rx);
@@ -42,6 +42,7 @@ impl State {
 }
 
 pub fn ui(app: &mut App, ui: &mut egui::Ui) {
+    let own = app.db.as_ref().map(|d| (d.setting("company").unwrap_or_default(), d.setting("company_codes").unwrap_or_default())).unwrap_or_default();
     let st = &mut app.sc;
     let next = match &mut st.phase {
         Phase::Starting(rx) => match rx.try_recv() {
@@ -61,7 +62,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     if matches!(st.phase, Phase::Off) {
-        st.begin(ui.ctx());
+        st.begin(ui.ctx(), own.clone());
     }
     let url = match &st.phase {
         Phase::Ready(s) => Some(s.url()),
@@ -106,7 +107,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                 again = primary(ui, "Спробувати ще раз").clicked();
             });
             if again {
-                st.begin(ui.ctx());
+                st.begin(ui.ctx(), own);
             }
         }
         _ => {

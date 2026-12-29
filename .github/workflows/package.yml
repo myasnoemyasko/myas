@@ -31,6 +31,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Windows'
+        with:
+          python-version: "3.11"
+      - name: Модуль сканування (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          set -e
+          choco install tesseract --version=5.5.3.20260724 -y --no-progress
+          python -m pip install -q -r scanner/requirements.txt
+          # на чистому Windows немає VCRUNTIME140.dll — програма не має від неї залежати
+          python -c "import pefile; p = pefile.PE('target/release/myas.exe'); d = [e.dll.decode().lower() for e in p.DIRECTORY_ENTRY_IMPORT]; print(d); assert not [x for x in d if x.startswith(('vcruntime', 'msvcp', 'webview2'))]"
+          python scanner/build.py dist/Myas/scanner
+          python scanner/smoke.py dist/Myas/scanner
+          rm -rf dist/Myas/scanner/Дані
       - name: Пакет
         shell: bash
         run: |

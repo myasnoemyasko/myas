@@ -9,3 +9,8 @@ myas.lock
 /Списки для бухгалтерії/
 .DS_Store
 Thumbs.db
+/scanner/contractors.json
+/scanner/settings.json
+/scanner/Вхідні/
+/scanner/Дані/
+__pycache__/

@@ -92,11 +92,45 @@ pub fn check() -> Result<Option<Release>> {
 pub fn install(r: &Release) -> Result<PathBuf> {
     let url = r.asset_url.as_deref().ok_or_else(|| anyhow!("у релізі {} немає файлу {}", r.version, asset_name()))?;
     let mut buf = Vec::new();
-    agent().get(url).call().context("не вдалося завантажити оновлення")?.into_reader().take(300 * 1024 * 1024).read_to_end(&mut buf)?;
+    // архів для Windows великий (зі скануванням), тож на повільному зв'язку потрібен час
+    let slow = ureq::AgentBuilder::new().try_proxy_from_env(true).timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(60)).user_agent(&format!("Myas/{CURRENT}")).build();
+    slow.get(url).call().context("не вдалося завантажити оновлення")?.into_reader().take(600 * 1024 * 1024).read_to_end(&mut buf)?;
     let exe = std::env::current_exe()?;
     let exe = exe.canonicalize().unwrap_or(exe);
     replace_exe(&buf, &exe)?;
+    if cfg!(target_os = "windows") {
+        // програму вже оновлено; модуль сканування лише додаємо, якщо його ще немає
+        let _ = add_scanner(&buf, exe.parent().unwrap_or(Path::new(".")));
+    }
     Ok(exe)
+}
+
+/// Додати папку `scanner` з архіву. Наявну не чіпаємо: у ній можуть лежати документи користувача.
+pub fn add_scanner(zip_bytes: &[u8], dir: &Path) -> Result<bool> {
+    let dst = dir.join("scanner");
+    if dst.exists() {
+        return Ok(false);
+    }
+    let tmp = dir.join("scanner.new");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes))?;
+    let mut any = false;
+    for i in 0..z.len() {
+        let mut f = z.by_index(i)?;
+        let Some(name) = f.enclosed_name() else { continue };
+        let Ok(rel) = name.strip_prefix("Myas/scanner") else { continue };
+        let to = tmp.join(rel);
+        if f.is_dir() {
+            continue;
+        }
+        std::fs::create_dir_all(to.parent().unwrap_or(&tmp))?;
+        std::io::copy(&mut f, &mut std::fs::File::create(&to)?)?;
+        any = true;
+    }
+    if any {
+        std::fs::rename(&tmp, &dst)?;
+    }
+    Ok(any)
 }
 
 /// Дістати з архіву виконуваний файл і поставити його на місце `exe`
@@ -170,8 +204,19 @@ mod tests {
             std::io::Write::write_all(&mut w, b"demo db must not be extracted").unwrap();
             w.start_file(exe_in_zip(), o).unwrap();
             std::io::Write::write_all(&mut w, &vec![7u8; 4096]).unwrap();
+            w.start_file("Myas/scanner/_internal/a.txt", o).unwrap();
+            std::io::Write::write_all(&mut w, b"new").unwrap();
+            w.start_file("Myas/scanner/../../evil.txt", o).unwrap();
             w.finish().unwrap();
         }
+        // модуль сканування додається, якщо його немає; наявний не змінюється
+        assert!(add_scanner(buf.get_ref(), &dir).unwrap());
+        let a = dir.join("scanner").join("_internal").join("a.txt");
+        assert_eq!(std::fs::read(&a).unwrap(), b"new");
+        std::fs::write(&a, b"mine").unwrap();
+        assert!(!add_scanner(buf.get_ref(), &dir).unwrap());
+        assert_eq!(std::fs::read(&a).unwrap(), b"mine");
+        assert!(!dir.join("data").exists() && !dir.join("evil.txt").exists());
         replace_exe(buf.get_ref(), &exe).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap().len(), 4096);
         assert_eq!(std::fs::read(exe.with_extension("old")).unwrap(), b"old version");
