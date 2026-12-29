@@ -15,6 +15,8 @@ pub struct ReportItem {
     pub sum: f64,
     pub qty: f64,
     pub price: f64,
+    /// позначка резерву зі звіту: (проєкт, к-сть, договір)
+    pub reserve: Option<(String, f64, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +54,7 @@ pub struct Line {
     pub p_will: f64,
     pub reserved: f64,
     pub warn: String,
+    pub reserve: Option<(String, f64, String)>,
 }
 impl Line {
     pub fn is_warn(&self) -> bool {
@@ -64,6 +67,68 @@ pub struct Preview {
     pub file_date: String,
     pub total: usize,
     pub lines: Vec<Line>,
+    /// звіт — повний залишок складу: позиції, яких у ньому немає, обнулити
+    pub full: bool,
+    /// разом з обнуленням списати активні резерви на ці позиції
+    pub drop_reserves: bool,
+    /// привести активні резерви у відповідність до колонок E–F звіту
+    pub sync_reserves: bool,
+}
+impl Preview {
+    /// Скільки резервів указано у звіті
+    pub fn report_reserves(&self) -> usize {
+        self.lines.iter().filter(|l| l.reserve.is_some()).count()
+    }
+    /// Увімкнути / вимкнути «повний залишок»: позначає всі зниклі позиції до обнулення
+    pub fn set_full(&mut self, on: bool) {
+        self.full = on;
+        if !on {
+            self.drop_reserves = false;
+        }
+        for l in self.lines.iter_mut().filter(|l| l.action == Action::Gone) {
+            l.apply = on;
+            l.warn = gone_warn(l.reserved, on);
+        }
+    }
+}
+
+fn gone_warn(res: f64, zero: bool) -> String {
+    match (res > 0.0, zero) {
+        (true, true) => format!("⚠ Буде обнулено, хоча є активний резерв {}", util::qty(res)),
+        (true, false) => format!("⚠ Активний резерв {}. Немає у звіті — залишиться як є. Якщо позицію перейменовано — впиши цей ID у рядок «Нова позиція»", util::qty(res)),
+        (false, true) => "Немає у звіті — буде обнулено".into(),
+        (false, false) => "Немає у звіті — залишиться як є. Постав галочку, щоб обнулити".into(),
+    }
+}
+
+/// Службовий рядок звіту (рахунок, підсумок, шапка), а не товар
+pub fn is_service_row(name: &str) -> bool {
+    let n = norm(name);
+    let n = n.trim_end_matches([':', '.']);
+    ["разом", "всього", "усього", "рахунок", "номенклатура"].contains(&n) || (n.len() <= 5 && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '/'))
+}
+
+/// «школа 2 шт» → (школа, 2); «ферма» → (ферма, вся кількість); «вільне» → немає резерву
+pub fn parse_reserve(mark: &str, doc: &str, qty: f64) -> Option<(String, f64, String)> {
+    let mark = mark.split_whitespace().collect::<Vec<_>>().join(" ");
+    let low = norm(&mark);
+    if qty <= 0.0 || low.is_empty() || low.starts_with("вільн") || util::parse_num(&mark).is_some() {
+        return None;
+    }
+    let (mut name, mut q) = (mark.clone(), qty);
+    let head = ["шт.", "шт"].iter().find_map(|u| low.ends_with(u).then(|| mark.chars().take(mark.chars().count() - u.chars().count()).collect::<String>()));
+    if let Some(h) = head {
+        let h = h.trim_end();
+        let cut = h.rfind(|c: char| !(c.is_ascii_digit() || c == ',' || c == '.')).map(|i| i + h[i..].chars().next().unwrap().len_utf8()).unwrap_or(0);
+        if let Some(n) = util::parse_num(&h[cut..]).filter(|n| *n > 0.0) {
+            q = n;
+            name = h[..cut].trim_end_matches([' ', '-', '–', '—', ',', ':', '(']).to_string();
+        }
+    }
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, q, doc.trim().to_string()))
 }
 
 pub struct Cols {
@@ -121,10 +186,10 @@ pub fn parse_report(rows: &[Vec<Data>], c: &Cols) -> Vec<ReportItem> {
         let (a, b) = (&rows[i], &rows[i + 1]);
         if norm(&cell_str(&get(a, c.flag))) == "бо" && norm(&cell_str(&get(b, c.flag))).trim_end_matches('.') == "кіл" {
             let name = cell_str(&get(a, c.name)).trim().to_string();
-            if !name.is_empty() && !["разом", "всього"].contains(&norm(&name).as_str()) {
+            if !name.is_empty() && !is_service_row(&name) {
                 let sum = cell_num(&get(a, c.val)).unwrap_or(0.0);
                 let qty = cell_num(&get(b, c.val)).unwrap_or(0.0);
-                out.push(ReportItem { name, sum, qty, price: if qty != 0.0 { sum / qty } else { 0.0 } });
+                out.push(ReportItem { name, sum, qty, price: if qty != 0.0 { sum / qty } else { 0.0 }, reserve: parse_reserve(&cell_str(&get(b, c.val + 2)), &cell_str(&get(b, c.val + 3)), qty) });
             }
             i += 2;
         } else {
@@ -166,10 +231,10 @@ pub fn preview(s: &Snapshot, report: &[ReportItem], tol: f64) -> Vec<Line> {
         if price_changed {
             w.push(format!("Ціна за од. змінилась: {} → {}", util::money(m.price), util::money(r.price)));
         }
-        Line { apply: true, action, id: m.id.clone(), name: m.name.clone(), was: m.qty, will: r.qty, p_was: m.price, p_will: r.price, reserved: res, warn: w.join("; ") }
+        Line { apply: true, action, id: m.id.clone(), name: m.name.clone(), was: m.qty, will: r.qty, p_was: m.price, p_will: r.price, reserved: res, warn: w.join("; "), reserve: r.reserve.clone() }
     };
     // 1) точні збіги назва + ціна
-    for r in report {
+    for r in report.iter().filter(|r| r.qty != 0.0) {
         let t = tol.max(r.price.abs() * 0.0005);
         let cand = by_name.get(&norm(&r.name)).and_then(|v| v.iter().find(|m| !used.contains(&m.id) && (m.price - r.price).abs() <= t).copied());
         match cand {
@@ -191,16 +256,27 @@ pub fn preview(s: &Snapshot, report: &[ReportItem], tol: f64) -> Vec<Line> {
         }
         let same: Vec<String> = by_name.get(&key).map(|v| v.iter().map(|m| format!("{} ({})", m.id, util::money(m.price))).collect()).unwrap_or_default();
         lines.push(Line {
-            apply: true, action: Action::New, id: String::new(), name: r.name.clone(), was: 0.0, will: r.qty, p_was: 0.0, p_will: r.price, reserved: 0.0,
+            apply: true, action: Action::New, id: String::new(), name: r.name.clone(), was: 0.0, will: r.qty, p_was: 0.0, p_will: r.price, reserved: 0.0, reserve: r.reserve.clone(),
             warn: format!("{}Якщо це перейменована стара позиція — впиши її ID", if same.is_empty() { String::new() } else { format!("Є така ж назва з іншою ціною: {}. ", same.join(", ")) }),
         });
+    }
+    // у звіті кількість порожня: ціни немає, тож звіряємо лише за назвою і ціну не чіпаємо
+    for r in report.iter().filter(|r| r.qty == 0.0) {
+        let Some(m) = by_name.get(&norm(&r.name)).and_then(|v| v.iter().find(|m| !used.contains(&m.id)).copied()) else { continue };
+        used.insert(m.id.clone());
+        let mut l = mk(m, &ReportItem { price: m.price, ..r.clone() }, false, *res_act.get(m.id.as_str()).unwrap_or(&0.0));
+        if r.sum != 0.0 {
+            l.apply = false;
+            l.warn = format!("⚠ У звіті є сума {}, але немає кількості — перевір у бухгалтерії", util::money(r.sum));
+        }
+        lines.push(l);
     }
     // 3) зниклі
     for m in s.items.iter().filter(|m| !used.contains(&m.id) && m.qty != 0.0) {
         let res = *res_act.get(m.id.as_str()).unwrap_or(&0.0);
         lines.push(Line {
-            apply: false, action: Action::Gone, id: m.id.clone(), name: m.name.clone(), was: m.qty, will: 0.0, p_was: m.price, p_will: m.price, reserved: res,
-            warn: if res > 0.0 { format!("⚠ Активний резерв {}. Немає у звіті — залишиться як є. Якщо позицію перейменовано — впиши цей ID у рядок «Нова позиція»", util::qty(res)) } else { "Немає у звіті — залишиться як є. Постав галочку, щоб обнулити".into() },
+            apply: false, action: Action::Gone, id: m.id.clone(), name: m.name.clone(), was: m.qty, will: 0.0, p_was: m.price, p_will: m.price, reserved: res, reserve: None,
+            warn: gone_warn(res, false),
         });
     }
     let rank = |a: Action| match a { Action::New => 1, Action::Gone => 2, Action::QtyPrice => 3, Action::Qty => 4, Action::Price => 5, Action::Same => 9 };
@@ -213,19 +289,32 @@ pub struct Applied {
     pub new: usize,
     pub renamed: usize,
     pub closed_wait: usize,
+    pub res_new: usize,
+    pub res_off: usize,
     pub errors: Vec<String>,
 }
 
 /// Застосувати відмічені рядки. file_date — дата звіту (ISO): відвантажені до неї резерви закриваються.
-pub fn apply(db: &mut Db, lines: &[Line], file_name: &str, file_date: &str) -> Result<Applied> {
+pub fn apply(db: &mut Db, pv: &Preview) -> Result<Applied> {
+    let (lines, file_name, file_date) = (&pv.lines[..], pv.file.as_str(), pv.file_date.as_str());
     let s = db.snapshot()?;
     let label = format!("Звіт «{}» {}", file_name, util::fmt_date(&util::today()));
     let mapped: HashSet<String> = lines.iter().filter(|l| l.apply && l.action == Action::New && !l.id.trim().is_empty()).map(|l| l.id.trim().to_string()).collect();
     let mut next = crate::logic::next_item_id(&s);
     let cats = s.categories.clone();
     db.tx(|db| {
-        let mut a = Applied { changed: 0, new: 0, renamed: 0, closed_wait: 0, errors: vec![] };
+        let mut a = Applied { changed: 0, new: 0, renamed: 0, closed_wait: 0, res_new: 0, res_off: 0, errors: vec![] };
+        // резерви зі звіту: (код товару, проєкт, к-сть, договір)
+        let mut wanted: Vec<(String, String, f64, String)> = vec![];
+        let mut zeroed: HashSet<String> = HashSet::new();
         for l in lines.iter().filter(|l| l.apply) {
+            if let Some((p, q, d)) = &l.reserve {
+                let id = match l.action {
+                    Action::New if l.id.trim().is_empty() => next.clone(),
+                    _ => l.id.trim().to_string(),
+                };
+                wanted.push((id, p.clone(), *q, d.clone()));
+            }
             match l.action {
                 Action::New => {
                     let id = l.id.trim();
@@ -261,6 +350,7 @@ pub fn apply(db: &mut Db, lines: &[Line], file_name: &str, file_date: &str) -> R
                         it.qty = 0.0;
                         it.updated = label.clone();
                         db.upsert_item(&it)?;
+                        zeroed.insert(it.id.clone());
                         a.changed += 1;
                     }
                 }
@@ -285,6 +375,43 @@ pub fn apply(db: &mut Db, lines: &[Line], file_name: &str, file_date: &str) -> R
             r.status = ST_DONE.into();
             db.upsert_reserve(&r)?;
             a.closed_wait += 1;
+        }
+        // резерви за звітом / резерви на позиції, яких уже немає
+        let today = util::today();
+        let mut kept: HashSet<String> = HashSet::new();
+        if pv.sync_reserves {
+            let mut rid = crate::logic::next_reserve_id(&s);
+            for (item, proj, q, doc) in &wanted {
+                let known = s.projects.iter().find(|p| norm(&p.name) == norm(proj));
+                let name = known.map(|p| p.name.clone()).unwrap_or_else(|| proj.clone());
+                let doc = if doc.is_empty() { known.map(|p| p.doc.clone()).unwrap_or_default() } else { doc.clone() };
+                db.ensure_project(&name, &doc)?;
+                let old = s.reserves.iter().find(|r| r.status == ST_ACTIVE && &r.item_id == item && norm(&r.project) == norm(&name) && !kept.contains(&r.rid));
+                let r = match old {
+                    Some(r) => Reserve { qty: *q, doc: if doc.is_empty() { r.doc.clone() } else { doc }, ..r.clone() },
+                    None => {
+                        let cur = rid.clone();
+                        rid = util::next_id("R", [cur.as_str()].into_iter());
+                        a.res_new += 1;
+                        Reserve { rid: cur, item_id: item.clone(), qty: *q, project: name, doc, date: today.clone(), until: String::new(), who: util::user_name(), status: ST_ACTIVE.into(), closed: String::new(), note: "за звітом бухгалтерії".into() }
+                    }
+                };
+                kept.insert(r.rid.clone());
+                if old.map_or(true, |o| (o.qty - r.qty).abs() > 1e-9 || o.doc != r.doc) {
+                    db.upsert_reserve(&r)?;
+                    db.log("Резерв за звітом", &r.rid, &format!("{} · {} · {} · {}", r.item_id, util::qty(r.qty), r.project, r.doc), &r.item_id)?;
+                }
+            }
+        }
+        for r in s.reserves.iter().filter(|r| r.status == ST_ACTIVE && !kept.contains(&r.rid)) {
+            let why = if pv.sync_reserves { "списано: немає в актуальних резервах звіту" } else if pv.drop_reserves && zeroed.contains(&r.item_id) { "списано: немає у звіті" } else { continue };
+            let mut r = r.clone();
+            r.status = ST_DONE.into();
+            r.closed = today.clone();
+            r.note = if r.note.is_empty() { why.into() } else { format!("{} · {why}", r.note) };
+            db.upsert_reserve(&r)?;
+            db.log("Резерв списано за звітом", &r.rid, &format!("{} · {} · {}", r.item_id, util::qty(r.qty), r.project), &r.item_id)?;
+            a.res_off += 1;
         }
         db.log("Імпорт: застосовано", "", &format!("{} · змінено {} · нових {} · перейменовано {} · закрито відвантажених {}", file_name, a.changed, a.new, a.renamed, a.closed_wait), "")?;
         Ok(a)
@@ -313,7 +440,7 @@ pub fn load_preview(db: &Db, path: &Path) -> Result<Preview> {
             l.warn = "Немає у звіті — буде обнулено (так у Налаштуваннях)".into();
         }
     }
-    Ok(Preview { file: path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), file_date, total: rep.len(), lines })
+    Ok(Preview { file: path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), file_date, total: rep.len(), lines, full: false, drop_reserves: false, sync_reserves: false })
 }
 
 /// Сумарна статистика перегляду

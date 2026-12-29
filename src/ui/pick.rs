@@ -6,7 +6,7 @@ use crate::logic::{lists, pick};
 use crate::util::{self, money};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub struct State {
     pub target: String,
@@ -26,12 +26,20 @@ pub struct State {
     pub title: String,
     pub ship: bool,
     pub last: Option<std::path::PathBuf>,
+    /// закріплені позиції: код → (націнка %, ціна без ПДВ) — як введено
+    pub pins: HashMap<String, (String, String)>,
+    pub svc_name: String,
+    pub svc_sum: String,
+    pub svc_vat: bool,
+    /// підбір уже робили — після зміни виключень його можна повторити
+    picked: bool,
 }
 impl Default for State {
     fn default() -> Self {
         State {
             target: String::new(), mode: pick::Mode::Free, project: String::new(), mmin: "3".into(), mmax: "7".into(), order: pick::Order::Expensive, frac: true,
             cats: HashSet::new(), cats_init: false, result: None, qtys: vec![], query: String::new(), add_item: String::new(), add_qty: String::new(), title: String::new(), ship: false, last: None,
+            pins: HashMap::new(), svc_name: "Монтажні роботи".into(), svc_sum: String::new(), svc_vat: true, picked: false,
         }
     }
 }
@@ -47,6 +55,23 @@ fn params(app: &App, fixed: Vec<(String, f64)>) -> Result<pick::Params, String> 
     let st = &app.pk;
     let target = util::parse_num(&st.target).ok_or("Вкажи цільову суму з ПДВ")?;
     let all: HashSet<String> = app.snap.categories.iter().map(|c| c.name.clone()).chain(["Без категорії".to_string()]).collect();
+    let vat = app.db.as_ref().map(|d| d.setting_f("vat", 20.0)).unwrap_or(20.0);
+    let service = if st.svc_sum.trim().is_empty() {
+        None
+    } else {
+        let v = util::parse_num(&st.svc_sum).filter(|v| *v >= 0.0).ok_or("Перевір суму робіт")?;
+        let net = if st.svc_vat { util::r2(v / (1.0 + vat / 100.0)) } else { util::r2(v) };
+        (net > 0.0).then(|| (if st.svc_name.trim().is_empty() { "Монтажні роботи".to_string() } else { st.svc_name.trim().to_string() }, net))
+    };
+    let mut pins = vec![];
+    let mut rest = vec![];
+    for (id, q) in fixed {
+        match st.pins.get(&id) {
+            Some((_, price)) => pins.push((id, q, util::parse_num(price).filter(|p| *p >= 0.0).ok_or("Перевір ціну закріпленої позиції")?)),
+            None => rest.push((id, q)),
+        }
+    }
+    let fixed = rest;
     Ok(pick::Params {
         target,
         mode: st.mode,
@@ -56,12 +81,27 @@ fn params(app: &App, fixed: Vec<(String, f64)>) -> Result<pick::Params, String> 
         order: st.order,
         frac: st.frac,
         cats: if st.cats.len() == all.len() { HashSet::new() } else { st.cats.clone() },
-        vat: app.db.as_ref().map(|d| d.setting_f("vat", 20.0)).unwrap_or(20.0),
+        vat,
         fixed,
+        pins,
+        service,
+        excl: app.excl.iter().cloned().collect(),
     })
 }
 
+/// Підібрати наново після зміни виключень; закріплені позиції лишаються як були
+fn repick(app: &mut App) {
+    if !app.pk.picked {
+        return;
+    }
+    let st = &app.pk;
+    let pinned: Vec<(String, f64)> = st.result.iter().flat_map(|r| r.lines.iter().enumerate()).filter(|(_, l)| l.pinned && !app.excl.contains(&l.id)).map(|(i, l)| (l.id.clone(), st.qtys.get(i).and_then(|q| util::parse_num(q)).unwrap_or(l.qty))).collect();
+    app.pk.result = None; // старий список уже не відповідає виключенням
+    run(app, pinned);
+}
+
 fn run(app: &mut App, fixed: Vec<(String, f64)>) {
+    app.pk.picked = true;
     match params(app, fixed).and_then(|p| pick::calc(&app.snap, &p)) {
         Ok(r) => {
             app.pk.qtys = r.lines.iter().map(|l| util::qty(l.qty)).collect();
@@ -136,6 +176,15 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut st.frac, "Дробова к-сть для метражу/ваги");
             });
             ui.end_row();
+            field(ui, "Роботи (послуга)");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut st.svc_name).desired_width(220.0));
+                ui.add(egui::TextEdit::singleline(&mut st.svc_sum).hint_text("сума, грн").desired_width(110.0));
+                ui.radio_value(&mut st.svc_vat, true, "з ПДВ");
+                ui.radio_value(&mut st.svc_vat, false, "без ПДВ");
+                ui.label(small("входить у цільову суму, без націнки, зі складу не списується"));
+            });
+            ui.end_row();
             field(ui, "Категорії (вільний залишок)");
             ui.horizontal_wrapped(|ui| {
                 if ui.add(egui::Button::new(RichText::new("усі").color(ACCENT)).frame(false)).clicked() {
@@ -164,7 +213,17 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         });
     }
     if calc {
+        app.pk.pins.clear();
         run(app, vec![]);
+    }
+    ui.add_space(10.0);
+    let back = excluded_bar(ui, &app.snap, &app.excl);
+    if !back.is_empty() {
+        for id in &back {
+            app.exclude(id, false);
+        }
+        repick(app);
+        return;
     }
     let Some(r) = app.pk.result.clone() else {
         ui.add_space(30.0);
@@ -193,6 +252,9 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             _ => format!("Не вдалося скласти суму: бракує {} грн. Розшир діапазон націнки, категорії або зміни порядок підбору.", money(sh)),
         }).color(RED));
     }
+    if r.short.is_some() && !app.excl.is_empty() {
+        ui.label(RichText::new("Частину товару виключено зі списків — поверни позицію вище, якщо без неї не виходить.").color(AMBER));
+    }
     if let Some(o) = r.over {
         ui.label(RichText::new(format!("Резерву забагато: навіть при мінімальній націнці перевищення {} грн.", money(o))).color(RED));
     }
@@ -203,11 +265,12 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         ui.label(RichText::new(format!("⚠ {w}")).color(RED));
     }
     let mut remove: Option<usize> = None;
+    let mut exclude: Option<String> = None;
     let mut recalc = false;
     let mut add: Option<(String, f64)> = None;
     card(ui, |ui| {
     {
-        let qtys = &mut app.pk.qtys;
+        let (qtys, pins) = (&mut app.pk.qtys, &mut app.pk.pins);
         let tw = (ui.available_width() / 24.0) as i32;
         TableBuilder::new(ui).id_salt((file!(), tw))
             .striped(true)
@@ -223,7 +286,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             .column(Column::exact(80.0))
             .column(Column::exact(100.0))
             .column(Column::exact(120.0))
-            .column(Column::exact(30.0))
+            .column(Column::exact(94.0))
             .header(30.0, |mut h| {
                 for t in ["Найменування", "Звідки", "Доступно", "К-сть", "Ціна собів.", "Націнка", "Ціна з нац.", "Сума з ПДВ", ""] {
                     h.col(|ui| {
@@ -236,22 +299,27 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                     let i = row.index();
                     let l = &r.lines[i];
                     let fx = l.pm_fix.is_some();
+                    let pinned = l.pinned && pins.contains_key(&l.id);
                     row.col(|ui| {
                         ui.label(&l.name).on_hover_text(&l.name);
                     });
                     row.col(|ui| {
                         let src = l.src();
-                        if src.contains("езерв") {
+                        if l.service || l.pinned {
+                            pill(ui, &if l.pinned { format!("{} {src}", ic::PUSH_PIN) } else { src }, AMBER, AMBER_SOFT);
+                        } else if src.contains("езерв") {
                             pill(ui, &src, ACCENT_D, ACCENT_SOFT);
                         } else {
                             pill(ui, &src, GREEN, GREEN_SOFT);
                         }
                     });
                     row.col(|ui| {
-                        ui.label(util::qty(l.res_qty + l.free));
+                        ui.label(if l.service { "—".to_string() } else { util::qty(l.res_qty + l.free) });
                     });
                     row.col(|ui| {
-                        if let Some(q) = qtys.get_mut(i) {
+                        if l.service {
+                            ui.label("1");
+                        } else if let Some(q) = qtys.get_mut(i) {
                             ui.add(egui::TextEdit::singleline(q).desired_width(70.0));
                         }
                     });
@@ -259,15 +327,50 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                         ui.label(money(l.base));
                     });
                     row.col(|ui| {
+                        if pinned {
+                            let (pct, price) = pins.get_mut(&l.id).unwrap();
+                            let r = ui.add(egui::TextEdit::singleline(pct).desired_width(60.0)).on_hover_text("Націнка для цієї позиції, % (можна 0)");
+                            if r.changed() {
+                                if let Some(v) = util::parse_num(pct) {
+                                    *price = format!("{:.2}", l.base * (1.0 + v / 100.0));
+                                }
+                            }
+                            recalc |= r.lost_focus() && enter;
+                            return;
+                        }
                         ui.label(RichText::new(format!("{:.2}%", l.markup() * 100.0)).color(if fx { AMBER } else { TEXT })).on_hover_text(if fx { "ціна вирівняна на кілька копійок, щоб сума зійшлась точно" } else { "" });
                     });
                     row.col(|ui| {
+                        if pinned {
+                            let (pct, price) = pins.get_mut(&l.id).unwrap();
+                            let r = ui.add(egui::TextEdit::singleline(price).desired_width(84.0)).on_hover_text("Ціна без ПДВ для цієї позиції, грн");
+                            if r.changed() {
+                                if let Some(v) = util::parse_num(price).filter(|_| l.base > 0.0) {
+                                    *pct = format!("{:.2}", (v / l.base - 1.0) * 100.0);
+                                }
+                            }
+                            recalc |= r.lost_focus() && enter;
+                            return;
+                        }
                         ui.label(RichText::new(money(l.pm)).color(if fx { AMBER } else { TEXT }));
                     });
                     row.col(|ui| {
                         ui.label(b(money(l.t)));
                     });
                     row.col(|ui| {
+                        if l.service {
+                            return;
+                        }
+                        let tip = if l.pinned { "Відкріпити — позиція знову рахуватиметься із загальною націнкою" } else { "Закріпити: задати свою націнку чи ціну, решта перерахується під ціль" };
+                        if icon_btn(ui, if l.pinned { ic::PUSH_PIN_SLASH } else { ic::PUSH_PIN }, tip).clicked() {
+                            if pins.remove(&l.id).is_none() {
+                                pins.insert(l.id.clone(), (format!("{:.2}", l.markup() * 100.0), format!("{:.2}", l.pm)));
+                            }
+                            recalc = true;
+                        }
+                        if icon_btn(ui, ic::PROHIBIT, "Виключити: лишити на складі, підібрати замість неї іншу").clicked() {
+                            exclude = Some(l.id.clone());
+                        }
                         if icon_btn_danger(ui, ic::TRASH, "Прибрати й перерахувати").clicked() {
                             remove = Some(i);
                         }
@@ -284,13 +387,27 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         if ui.add_enabled(!app.pk.add_item.is_empty(), egui::Button::new(format!("{}  Додати", ic::PLUS))).clicked() {
             add = Some((app.pk.add_item.clone(), util::parse_num(&app.pk.add_qty).unwrap_or(1.0)));
         }
+        if ui.add_enabled(!app.pk.add_item.is_empty(), egui::Button::new(format!("{}  Виключити", ic::PROHIBIT))).on_hover_text("Не брати цю позицію у списки, лишити на складі").clicked() {
+            exclude = Some(app.pk.add_item.clone());
+            app.pk.add_item.clear();
+        }
         if btn(ui, ic::ARROWS_CLOCKWISE, "Перерахувати").on_hover_text("Після зміни кількостей").clicked() {
             recalc = true;
         }
     });
     });
+    if let Some(id) = exclude {
+        app.pk.pins.remove(&id);
+        app.exclude(&id, true);
+        repick(app);
+        return;
+    }
+    if let Some((id, _)) = &add {
+        let id = id.clone();
+        app.exclude(&id, false); // додали вручну — отже, вже не виключена
+    }
     if recalc || add.is_some() {
-        let mut fixed: Vec<(String, f64)> = r.lines.iter().enumerate().filter(|(i, _)| Some(*i) != remove).map(|(i, l)| (l.id.clone(), app.pk.qtys.get(i).and_then(|q| util::parse_num(q)).unwrap_or(l.qty))).collect();
+        let mut fixed: Vec<(String, f64)> = r.lines.iter().enumerate().filter(|(i, l)| Some(*i) != remove && !l.service).map(|(i, l)| (l.id.clone(), app.pk.qtys.get(i).and_then(|q| util::parse_num(q)).unwrap_or(l.qty))).collect();
         if let Some(a) = add {
             fixed.push(a);
             app.pk.add_item.clear();
@@ -320,7 +437,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     });
     if make {
         let project = if app.pk.mode == pick::Mode::Free { String::new() } else { app.pk.project.clone() };
-        let req = lists::ListReq { project: project.clone(), markup: r.markup * 100.0, title: app.pk.title.clone(), lines: lists::from_pick(&app.snap, &r, &project), target: Some(r.target), ship: app.pk.ship, prefix: "Підбір".into() };
+        let req = lists::ListReq { project: project.clone(), markup: r.markup * 100.0, title: app.pk.title.clone(), lines: lists::from_pick(&app.snap, &r, &project), target: Some(r.target), ship: app.pk.ship, prefix: "Підбір".into(), service: r.lines.iter().find(|l| l.service).map(|l| (l.name.clone(), l.pm)) };
         if let Some((path, b)) = app.act(|db| lists::make(db, &req)) {
             app.info = Some(format!("Збережено: {}\nСума з ПДВ: {} грн · ціль {} · різниця {}", path.display(), money(b.total), money(r.target), money(util::r2(r.target - b.total))));
             app.pk.last = Some(path);

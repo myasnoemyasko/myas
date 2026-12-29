@@ -22,7 +22,7 @@ fn db() -> Db {
 }
 
 fn params(target: f64, mode: pick::Mode, project: &str) -> pick::Params {
-    pick::Params { target, mode, project: project.into(), mmin: 3.0, mmax: 7.0, order: pick::Order::Expensive, frac: true, cats: HashSet::new(), vat: 20.0, fixed: vec![] }
+    pick::Params { target, mode, project: project.into(), mmin: 3.0, mmax: 7.0, order: pick::Order::Expensive, frac: true, cats: HashSet::new(), vat: 20.0, fixed: vec![], pins: vec![], service: None, excl: HashSet::new() }
 }
 
 /// Собівартість активних резервів проєкту
@@ -92,7 +92,7 @@ fn accountant_report_preview_and_apply() {
     assert_eq!(changes, 4);
     // зникла позиція за замовчуванням не обнуляється
     assert!(pv.lines.iter().filter(|l| l.action == import::Action::Gone).all(|l| !l.apply));
-    let a = import::apply(&mut d, &pv.lines, &pv.file, &pv.file_date).unwrap();
+    let a = import::apply(&mut d, &pv).unwrap();
     assert_eq!(a.new, 1);
     let s2 = d.snapshot().unwrap();
     assert_eq!(s2.item("D0001").unwrap().qty, s.item("D0001").unwrap().qty - 1.0);
@@ -146,7 +146,7 @@ fn list_xlsx_ships_reserves() {
     let s = d.snapshot().unwrap();
     let t = myas::util::r2(reserve_base(&s, P2) * 1.05 * 1.2 + 0.55);
     let r = pick::calc(&s, &params(t, pick::Mode::Reserve, P2)).unwrap();
-    let req = lists::ListReq { project: P2.into(), markup: r.markup * 100.0, title: "Тест".into(), lines: lists::from_pick(&s, &r, P2), target: Some(t), ship: true, prefix: "Підбір".into() };
+    let req = lists::ListReq { project: P2.into(), markup: r.markup * 100.0, title: "Тест".into(), lines: lists::from_pick(&s, &r, P2), target: Some(t), ship: true, prefix: "Підбір".into(), service: None };
     let (path, b) = lists::make(&mut d, &req).unwrap();
     assert!(path.exists());
     assert!((b.total - t).abs() < 0.005);
@@ -188,4 +188,148 @@ fn manual_edit_move_delete() {
     assert!(logic::delete_item(&mut d, "X-1").unwrap() >= 1);
     let s4 = d.snapshot().unwrap();
     assert!(s4.item("X-1").is_none() && !s4.reserves.iter().any(|x| x.item_id == "X-1"));
+}
+
+fn list_req(s: &myas::db::Snapshot, project: &str, lines: Vec<lists::ListIn>) -> lists::ListReq {
+    let _ = s;
+    lists::ListReq { project: project.into(), markup: 5.0, title: "Тест".into(), lines, target: None, ship: true, prefix: "Список".into(), service: None }
+}
+fn key(s: &myas::db::Snapshot) -> Vec<String> {
+    s.reserves.iter().map(|r| format!("{} {} {} {} {} {}", r.rid, r.item_id, r.qty, r.project, r.status, r.closed)).collect()
+}
+
+#[test]
+fn cancel_list_restores_everything() {
+    let mut d = db();
+    d.set_setting("lists_folder", &tmp("lists").to_string_lossy()).unwrap();
+    let s = d.snapshot().unwrap();
+    let r = s.reserves.iter().find(|r| r.status == ST_ACTIVE && r.qty >= 3.0).cloned().unwrap();
+    let f = s.items.iter().find(|i| i.free() >= 2.0 && i.id != r.item_id).cloned().unwrap();
+    // частина резерву + вільний залишок
+    let l = |rid: &str, id: &str, q: f64| lists::ListIn { id: id.into(), rid: rid.into(), qty: q, pm: None };
+    let (p1, _) = lists::make(&mut d, &list_req(&s, &r.project, vec![l(&r.rid, &r.item_id, 1.0), l("", &f.id, 2.0)])).unwrap();
+    // другий список з того самого резерву (решта повністю) — у ту саму хвилину, файл не перезаписано
+    let (p2, _) = lists::make(&mut d, &list_req(&s, &r.project, vec![l(&r.rid, &r.item_id, r.qty - 1.0)])).unwrap();
+    assert_ne!(p1, p2);
+    let docs = d.docs().unwrap();
+    assert_eq!(docs.len(), 2);
+    let (second, first) = (docs[0].id, docs[1].id);
+    assert!(lists::cancel(&mut d, first).is_err(), "спершу треба скасувати новіший");
+    lists::cancel(&mut d, second).unwrap();
+    // користувач перейменував файл — програма його знаходить
+    let ren = p1.with_file_name(format!("Рахунок 15 {}", p1.file_name().unwrap().to_string_lossy()));
+    std::fs::rename(&p1, &ren).unwrap();
+    lists::cancel(&mut d, first).unwrap();
+    assert_eq!(key(&d.snapshot().unwrap()), key(&s));
+    assert!(!p1.exists() && ren.with_file_name(format!("СКАСОВАНО {}", ren.file_name().unwrap().to_string_lossy())).exists());
+    assert!(lists::cancel(&mut d, first).is_err(), "двічі не можна");
+}
+
+#[test]
+fn cancel_refused_after_accounting() {
+    let mut d = db();
+    d.set_setting("lists_folder", &tmp("lists").to_string_lossy()).unwrap();
+    let s = d.snapshot().unwrap();
+    let r = s.reserves.iter().find(|r| r.status == ST_ACTIVE).cloned().unwrap();
+    lists::make(&mut d, &list_req(&s, &r.project, vec![lists::ListIn { id: r.item_id.clone(), rid: r.rid.clone(), qty: r.qty, pm: None }])).unwrap();
+    d.conn.execute("UPDATE reserves SET status=?1 WHERE rid=?2", [ST_DONE, r.rid.as_str()]).unwrap();
+    let before = key(&d.snapshot().unwrap());
+    let id = d.docs().unwrap()[0].id;
+    assert!(lists::cancel(&mut d, id).is_err());
+    assert_eq!(key(&d.snapshot().unwrap()), before);
+    assert!(d.docs().unwrap()[0].active());
+}
+
+#[test]
+fn pick_with_pin_and_service() {
+    let s = db().snapshot().unwrap();
+    let mut p = params(500_000.0, pick::Mode::Free, "");
+    p.service = Some(("Монтажні роботи".into(), 50_000.0));
+    let r = pick::calc(&s, &p).unwrap();
+    assert!(r.diff.abs() < 0.005, "{}", r.diff);
+    let g = r.lines.iter().find(|l| !l.service).unwrap().clone();
+    p.pins = vec![(g.id.clone(), g.qty, g.base)]; // закріплено без націнки
+    p.fixed = r.lines.iter().filter(|l| !l.service && l.id != g.id).map(|l| (l.id.clone(), l.qty)).collect();
+    p.mmax = 30.0;
+    let r2 = pick::calc(&s, &p).unwrap();
+    let l = r2.lines.iter().find(|l| l.id == g.id).unwrap();
+    assert!(l.pinned && l.pm == g.base && l.qty == g.qty);
+    assert_eq!(r2.lines.iter().filter(|l| l.id == g.id).count(), 1);
+    assert!(r2.diff.abs() < 0.005 && (r2.total - 500_000.0).abs() < 0.005, "{}", r2.diff);
+    // у файл потрапляє та сама сума, а послуга не списується зі складу
+    let mut d = db();
+    d.set_setting("lists_folder", &tmp("lists").to_string_lossy()).unwrap();
+    let req = lists::ListReq { service: p.service.clone(), target: Some(500_000.0), ..list_req(&s, "", lists::from_pick(&s, &r2, "")) };
+    let (_, b) = lists::make(&mut d, &req).unwrap();
+    assert!((b.total - 500_000.0).abs() < 0.005, "{}", b.total);
+    assert_eq!(b.take_free.len(), r2.lines.len() - 1);
+    p.pins = vec![(g.id, g.qty, 9_999_999.0)];
+    assert!(pick::calc(&s, &p).is_err());
+}
+
+#[test]
+fn close_project_both_ways() {
+    for st in [ST_DONE, ST_OFF] {
+        let mut d = db();
+        let n = logic::close_project(&mut d, P0, st).unwrap();
+        assert!(n > 0);
+        let s = d.snapshot().unwrap();
+        assert!(!s.projects.iter().any(|p| p.name == P0));
+        assert!(!s.reserves.iter().any(|r| r.project == P0 && r.status == ST_ACTIVE));
+    }
+}
+
+#[test]
+fn report_marks_and_service_rows() {
+    let p = |m: &str| import::parse_reserve(m, "дог 1", 5.0).map(|x| (x.0, x.1));
+    assert_eq!(p("школа 2 шт"), Some(("школа".into(), 2.0)));
+    assert_eq!(p("школа"), Some(("школа".into(), 5.0)));
+    assert_eq!(p("Об'єкт 14 - 1,5 шт."), Some(("Об'єкт 14".into(), 1.5)));
+    assert_eq!(p("вільне"), None);
+    assert_eq!(p(""), None);
+    assert_eq!(p("12,5"), None);
+    for x in ["201", "Разом", "Всього:", "Рахунок", "номенклатура"] {
+        assert!(import::is_service_row(x), "{x}");
+    }
+    for x in ["Кабель 201", "Болт М8", "20110-A"] {
+        assert!(!import::is_service_row(x), "{x}");
+    }
+}
+
+#[test]
+fn full_report_with_reserves() {
+    let mut d = db();
+    let s = d.snapshot().unwrap();
+    let r = s.reserves.iter().find(|r| r.status == ST_ACTIVE && r.qty >= 2.0).cloned().unwrap();
+    let gone = s.items.iter().find(|i| i.id != r.item_id && i.qty > 0.0 && s.reserves.iter().any(|x| x.item_id == i.id && x.status == ST_ACTIVE)).cloned().unwrap();
+    let path = tmp("full.xlsx");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    let mut n = 0u32;
+    for i in s.items.iter().filter(|i| i.id != gone.id) {
+        ws.write_string(n, 0, &i.name).unwrap();
+        ws.write_string(n, 1, "БО").unwrap();
+        ws.write_string(n + 1, 1, "Кіл.").unwrap();
+        if i.id != "D0003" {
+            ws.write_number(n, 2, i.qty * i.price).unwrap();
+            ws.write_number(n + 1, 2, i.qty).unwrap();
+        }
+        if i.id == r.item_id {
+            ws.write_string(n + 1, 4, format!("{} 1 шт", r.project.to_lowercase())).unwrap();
+        }
+        n += 2;
+    }
+    wb.save(&path).unwrap();
+    let mut pv = import::load_preview(&d, &path).unwrap();
+    assert_eq!(pv.report_reserves(), 1);
+    pv.set_full(true);
+    pv.sync_reserves = true;
+    import::apply(&mut d, &pv).unwrap();
+    let s2 = d.snapshot().unwrap();
+    assert_eq!(s2.item(&gone.id).unwrap().qty, 0.0);
+    assert_eq!(s2.item("D0003").unwrap().qty, 0.0);
+    assert_eq!(s2.item("D0003").unwrap().price, s.item("D0003").unwrap().price, "ціну без кількості не чіпаємо");
+    let act: Vec<_> = s2.reserves.iter().filter(|r| r.status == ST_ACTIVE).collect();
+    assert_eq!(act.len(), 1);
+    assert_eq!((act[0].rid.as_str(), act[0].qty, act[0].project.as_str()), (r.rid.as_str(), 1.0, r.project.as_str()));
 }

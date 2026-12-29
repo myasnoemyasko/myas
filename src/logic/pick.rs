@@ -34,6 +34,12 @@ pub struct Params {
     pub vat: f64,
     /// ручна правка: (id, qty) — без підбору
     pub fixed: Vec<(String, f64)>,
+    /// закріплені позиції: (id, qty, ціна без ПДВ) — підбір їх не змінює
+    pub pins: Vec<(String, f64, f64)>,
+    /// послуга: назва і сума без ПДВ — частина цілі, зі складу не списується
+    pub service: Option<(String, f64)>,
+    /// виключені позиції: лишаються на складі, підбір їх не бере
+    pub excl: HashSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -49,13 +55,17 @@ pub struct PLine {
     pub pm: f64,
     pub t: f64,
     pub pm_fix: Option<f64>,
+    pub pinned: bool,
+    pub service: bool,
 }
 impl PLine {
     pub fn markup(&self) -> f64 {
         if self.base > 0.0 { self.pm / self.base - 1.0 } else { 0.0 }
     }
     pub fn src(&self) -> String {
-        if self.rid.is_empty() {
+        if self.service {
+            "Послуга".into()
+        } else if self.rid.is_empty() {
             "Вільний".into()
         } else if self.qty > self.res_qty + 1e-9 {
             format!("Резерв {} + вільний {}", crate::util::qty(self.res_qty), crate::util::qty(r2(self.qty - self.res_qty)))
@@ -108,7 +118,76 @@ pub fn total(lines: &mut [PLine], m: f64, vat: f64) -> f64 {
     r2(tot)
 }
 
+/// Підбір: закріплені позиції й послуга займають свою частину цілі, решту добирає алгоритм
 pub fn calc(s: &Snapshot, p: &Params) -> Result<Outcome, String> {
+    if !p.excl.is_empty() {
+        let mut s2 = s.clone();
+        s2.items.retain(|i| !p.excl.contains(&i.id));
+        s2.reserves.retain(|r| !p.excl.contains(&r.item_id));
+        return calc(&s2, &Params { excl: HashSet::new(), ..p.clone() });
+    }
+    if p.pins.is_empty() && p.service.is_none() {
+        return calc_pool(s, p);
+    }
+    if p.target <= 0.0 {
+        return Err("Вкажи цільову суму з ПДВ".into());
+    }
+    if p.mode != Mode::Free && p.project.is_empty() {
+        return Err("Обери проєкт, з резерву якого підбирати".into());
+    }
+    let vat = p.vat / 100.0;
+    let mut own: Vec<PLine> = vec![];
+    let mut warns = vec![];
+    for (id, q, price) in &p.pins {
+        let Some(it) = s.item(id) else { continue };
+        if *q <= 0.0 {
+            continue;
+        }
+        if *price < 0.0 {
+            return Err(format!("{}: ціна не може бути від'ємною", it.name));
+        }
+        let res: Vec<&Reserve> = s.reserves.iter().filter(|r| p.mode != Mode::Free && r.status == ST_ACTIVE && r.project == p.project && &r.item_id == id).collect();
+        let pm = r2(*price);
+        let l = PLine {
+            id: id.clone(), rid: res.first().map(|r| r.rid.clone()).unwrap_or_default(), name: it.name.clone(), base: r2(it.price), qty: *q,
+            res_qty: res.iter().map(|r| r.qty).sum(), free: it.free().max(0.0), frac: frac_ok(it, p.frac), pm, t: line_t(pm, *q, vat), pm_fix: None, pinned: true, service: false,
+        };
+        if l.qty > l.res_qty + l.free + 1e-9 {
+            warns.push(format!("{}: доступно {}, взято {}", l.name, crate::util::qty(l.res_qty + l.free), crate::util::qty(l.qty)));
+        }
+        own.push(l);
+    }
+    if let Some((name, net)) = &p.service {
+        let pm = r2(*net);
+        own.push(PLine { id: String::new(), rid: String::new(), name: name.clone(), base: pm, qty: 1.0, res_qty: 0.0, free: 0.0, frac: false, pm, t: line_t(pm, 1.0, vat), pm_fix: None, pinned: false, service: true });
+    }
+    let own_t = r2(own.iter().map(|l| l.t).sum());
+    let own_base = r2(own.iter().filter(|l| !l.service).map(|l| r2(l.base * l.qty)).sum());
+    let rest = r2(p.target - own_t);
+    if rest < 0.0 {
+        return Err(format!("Закріплені позиції й роботи вже дають {} грн з ПДВ — це більше за ціль", crate::util::money(own_t)));
+    }
+    let mut out = if rest == 0.0 {
+        Outcome::default()
+    } else {
+        let ids: HashSet<&str> = p.pins.iter().map(|x| x.0.as_str()).collect();
+        let mut s2 = s.clone();
+        s2.items.retain(|i| !ids.contains(i.id.as_str()));
+        s2.reserves.retain(|r| !ids.contains(r.item_id.as_str()));
+        calc_pool(&s2, &Params { target: rest, pins: vec![], service: None, ..p.clone() })?
+    };
+    out.target = p.target;
+    out.total = r2(out.total + own_t);
+    out.diff = r2(p.target - out.total);
+    out.base = r2(out.base + own_base);
+    out.capacity = out.capacity.map(|c| r2(c + own_t));
+    warns.append(&mut out.warns);
+    out.warns = warns;
+    out.lines.splice(0..0, own);
+    Ok(out)
+}
+
+fn calc_pool(s: &Snapshot, p: &Params) -> Result<Outcome, String> {
     if !p.fixed.is_empty() || p.mode == Mode::Free {
         return calc_once(s, p, 0);
     }
@@ -155,7 +234,7 @@ fn calc_once(s: &Snapshot, p: &Params, trim: u8) -> Result<Outcome, String> {
             return i;
         }
         let rq: f64 = res_of.get(it.id.as_str()).map(|v| v.iter().map(|r| r.qty).sum()).unwrap_or(0.0);
-        lines.push(PLine { id: it.id.clone(), rid: rid.into(), name: it.name.clone(), base: r2(it.price), qty: 0.0, res_qty: if rid.is_empty() { 0.0 } else { rq }, free: it.free().max(0.0), frac: frac_ok(it, p.frac), pm: 0.0, t: 0.0, pm_fix: None });
+        lines.push(PLine { id: it.id.clone(), rid: rid.into(), name: it.name.clone(), base: r2(it.price), qty: 0.0, res_qty: if rid.is_empty() { 0.0 } else { rq }, free: it.free().max(0.0), frac: frac_ok(it, p.frac), pm: 0.0, t: 0.0, pm_fix: None, pinned: false, service: false });
         idx.insert(it.id.clone(), lines.len() - 1);
         lines.len() - 1
     };

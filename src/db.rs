@@ -63,7 +63,12 @@ impl Db {
                 id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, user TEXT NOT NULL, action TEXT NOT NULL,
                 ref TEXT NOT NULL DEFAULT '', details TEXT NOT NULL DEFAULT '', item_id TEXT NOT NULL DEFAULT '');
              CREATE INDEX IF NOT EXISTS ix_journal_item ON journal(item_id);
-             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS docs(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, user TEXT NOT NULL DEFAULT '',
+                file TEXT NOT NULL, path TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '',
+                total REAL NOT NULL DEFAULT 0, shipped INTEGER NOT NULL DEFAULT 0,
+                undo TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active', cancelled TEXT NOT NULL DEFAULT '');",
         )?;
         self.set_setting("schema_version", &SCHEMA_VERSION.to_string())?;
         if self.categories()?.is_empty() {
@@ -138,7 +143,23 @@ impl Db {
         Ok(out)
     }
 
+    /// Створені списки, найновіші зверху
+    pub fn docs(&self) -> Result<Vec<Doc>> {
+        let mut st = self.conn.prepare("SELECT id,ts,user,file,path,project,total,shipped,undo,status,cancelled FROM docs ORDER BY id DESC")?;
+        let rows = st.query_map([], |r| {
+            Ok(Doc { id: r.get(0)?, ts: r.get(1)?, user: r.get(2)?, file: r.get(3)?, path: r.get(4)?, project: r.get(5)?, total: r.get(6)?, shipped: r.get(7)?, undo: r.get(8)?, status: r.get(9)?, cancelled: r.get(10)? })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     // ───────────── запис ─────────────
+    pub fn add_doc(&self, file: &str, path: &str, project: &str, total: f64, shipped: bool, undo: &Undo) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO docs(ts,user,file,path,project,total,shipped,undo) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![util::now(), util::user_name(), file, path, project, total, shipped, serde_json::to_string(undo)?],
+        )?;
+        Ok(())
+    }
     pub fn log(&self, action: &str, reference: &str, details: &str, item_id: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO journal(ts,user,action,ref,details,item_id) VALUES(?1,?2,?3,?4,?5,?6)",

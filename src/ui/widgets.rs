@@ -36,6 +36,38 @@ pub fn messages(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// Видимий список виключених позицій. Клік по позиції повертає її. Повертає коди, які треба повернути.
+pub fn excluded_bar(ui: &mut egui::Ui, snap: &Snapshot, excl: &std::collections::BTreeSet<String>) -> Vec<String> {
+    let mut back = vec![];
+    let list: Vec<_> = excl.iter().filter_map(|id| snap.item(id)).collect();
+    if list.is_empty() {
+        return back;
+    }
+    egui::Frame::none().fill(AMBER_SOFT).rounding(10.0).inner_margin(egui::Margin::symmetric(14.0, 8.0)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(ic::PROHIBIT).size(18.0).color(AMBER));
+            ui.label(b(format!("Виключено зі списків: {}", list.len())).color(AMBER));
+            ui.label(small("лишаються на складі · клік по позиції повертає її"));
+            if list.len() > 1 && ui.button("Повернути всі").clicked() {
+                back = excl.iter().cloned().collect();
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("excl_scroll").max_height(96.0).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for it in &list {
+                    let short: String = if it.name.chars().count() > 48 { it.name.chars().take(47).chain(['…']).collect() } else { it.name.clone() };
+                    if ui.button(format!("{}  {short}", ic::ARROW_U_UP_LEFT)).on_hover_text(format!("{} · {}\nКлік — повернути", it.id, it.name)).clicked() {
+                        back.push(it.id.clone());
+                    }
+                }
+            });
+        });
+    });
+    ui.add_space(10.0);
+    back
+}
+
 /// Поле вибору позиції з пошуком. Повертає true, якщо вибір змінився.
 pub fn item_picker(ui: &mut egui::Ui, salt: &str, snap: &Snapshot, query: &mut String, selected: &mut String, only_free: bool) -> bool {
     let mut changed = false;

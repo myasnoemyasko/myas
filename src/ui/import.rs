@@ -48,6 +48,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         open = false;
     }
     let _ = open;
+    let active: Vec<String> = app.snap.reserves.iter().filter(|r| r.status == crate::model::ST_ACTIVE).map(|r| r.item_id.clone()).collect();
     let only_changes = &mut app.im.only_changes;
     let Some(pv) = app.im.preview.as_mut() else {
         return;
@@ -78,6 +79,20 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(10.0);
         ui.checkbox(only_changes, "Показувати лише зміни");
     });
+    if gone > 0 {
+        let mut full = pv.full;
+        if ui.checkbox(&mut full, format!("Звіт — повний залишок складу: {gone} поз., яких у ньому немає, обнулити")).changed() {
+            pv.set_full(full);
+        }
+        let held = active.iter().filter(|id| pv.lines.iter().any(|l| l.action == Action::Gone && &l.id == *id)).count();
+        if pv.full && held > 0 {
+            ui.checkbox(&mut pv.drop_reserves, format!("Також списати {held} активних резервів на ці позиції (товар уже відвантажено)"));
+        }
+    }
+    let rr = pv.report_reserves();
+    if rr > 0 {
+        ui.checkbox(&mut pv.sync_reserves, format!("Актуалізувати резерви за звітом (колонки поруч із сумою): у звіті {rr}, решту активних ({} зараз) буде списано", active.len()));
+    }
     let tw = (ui.available_width() / 24.0) as i32;
     TableBuilder::new(ui).id_salt((file!(), tw))
         .striped(true)
@@ -130,7 +145,11 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                     ui.label(money(l.p_will));
                 });
                 row.col(|ui| {
-                    ui.label(if l.reserved > 0.0 { util::qty(l.reserved) } else { String::new() });
+                    let t = ui.label(if l.reserved > 0.0 { util::qty(l.reserved) } else { String::new() });
+                    if let Some((p, q, d)) = &l.reserve {
+                        t.on_hover_text(format!("У звіті: {p} · {} · {d}", util::qty(*q)));
+                        ui.label(RichText::new(ic::BOOKMARK_SIMPLE).color(ACCENT)).on_hover_text(format!("У звіті: {p} · {} · {d}", util::qty(*q)));
+                    }
                 });
                 row.col(|ui| {
                     ui.label(RichText::new(&l.warn).size(12.5).color(col)).on_hover_text(&l.warn);
@@ -140,15 +159,16 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     });
     if apply {
         let pv = app.im.preview.take().unwrap();
-        match app.act(|db| import::apply(db, &pv.lines, &pv.file, &pv.file_date)) {
+        match app.act(|db| import::apply(db, &pv)) {
             Some(a) => {
                 let conflicts = app.snap.items.iter().filter(|i| i.reserved > i.qty + 1e-9).count();
                 app.info = Some(format!(
-                    "Імпорт застосовано.\nЗмінено: {}, нових: {}, перейменовано: {}\nВідвантажених резервів закрито: {}{}{}",
+                    "Імпорт застосовано.\nЗмінено: {}, нових: {}, перейменовано: {}\nВідвантажених резервів закрито: {}{}{}{}",
                     a.changed,
                     a.new,
                     a.renamed,
                     a.closed_wait,
+                    if a.res_new + a.res_off > 0 { format!("\nРезервів за звітом додано: {}, списано: {}", a.res_new, a.res_off) } else { String::new() },
                     if conflicts > 0 { format!("\n\n⚠ Позицій, де резерв більший за факт: {conflicts}. Закрий або зменш ці резерви (Огляд → «Резерв більший за факт»).") } else { String::new() },
                     if a.errors.is_empty() { String::new() } else { format!("\n\nПропущено:\n{}", a.errors.join("\n")) }
                 ));

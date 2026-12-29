@@ -6,10 +6,12 @@
 //! - [`sync`]   — синхронізація: спільний інтерфейс [`sync::SyncProvider`] і окремі провайдери;
 //! - [`ui`]     — інтерфейс (egui). Логіку не містить — лише викликає `logic`.
 
+pub mod backup;
 pub mod db;
 pub mod demo;
 pub mod logic;
 pub mod model;
+pub mod scanner;
 pub mod sync;
 pub mod ui;
 pub mod update;

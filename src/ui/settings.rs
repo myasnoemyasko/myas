@@ -278,6 +278,23 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                     app.st.demo_confirm = true;
                 }
             });
+            ui.add_space(6.0);
+            let dir = app.db.as_ref().unwrap().setting("backup_dir").unwrap_or_default();
+            ui.label(small(if dir.is_empty() { "Автоматична копія вимкнена".to_string() } else { format!("Автоматична копія при закритті програми: {dir}") }));
+            ui.horizontal(|ui| {
+                let mut new: Option<String> = None;
+                if btn(ui, ic::CLOUD_ARROW_UP, "Папка для автокопій…").on_hover_text("Щоразу новий файл, наявні не змінюються. Програма працює зі своєю базою, копії лише пише").clicked() {
+                    new = rfd::FileDialog::new().pick_folder().map(|p| p.display().to_string());
+                }
+                if !dir.is_empty() && btn(ui, ic::PROHIBIT, "Вимкнути автокопію").clicked() {
+                    new = Some(String::new());
+                }
+                if let Some(v) = new {
+                    if app.act(|db| db.set_setting("backup_dir", &v)).is_some() {
+                        app.copy_base();
+                    }
+                }
+            });
         });
     });
     if app.st.demo_confirm {

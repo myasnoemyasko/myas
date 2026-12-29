@@ -54,7 +54,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                         if ui.add_enabled(changed, egui::Button::new(ic::FLOPPY_DISK)).on_hover_text("Зберегти й перенести в резерви").clicked() {
                             save_proj = Some(i);
                         }
-                        if icon_btn_danger(ui, ic::TRASH, "Видалити проєкт (лише без активних резервів)").clicked() {
+                        if icon_btn_danger(ui, ic::TRASH, "Видалити проєкт").clicked() {
                             del_proj = Some(p.0.clone());
                         }
                     });
@@ -131,7 +131,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                         if ui.add_enabled(changed, egui::Button::new(ic::FLOPPY_DISK)).on_hover_text("Зберегти й перенести в резерви").clicked() {
                             save_proj = Some(i);
                         }
-                        if icon_btn_danger(ui, ic::TRASH, "Видалити проєкт (лише без активних резервів)").clicked() {
+                        if icon_btn_danger(ui, ic::TRASH, "Видалити проєкт").clicked() {
                             del_proj = Some(p.0.clone());
                         }
                     });
@@ -203,21 +203,41 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     if let Some(p) = app.rf.del_proj.clone() {
         let mut keep = true;
         egui::Window::new(b(format!("{}  Видалити проєкт?", ic::TRASH))).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ui.ctx(), |ui| {
-            ui.label(format!("Проєкт «{p}» буде прибрано з довідника."));
-            ui.label(small("Видалити можна лише проєкт без активних резервів. Історія резервів лишається."));
+            let act: Vec<&Reserve> = app.snap.reserves.iter().filter(|r| r.project == p && r.status == ST_ACTIVE).collect();
+            let sum: f64 = act.iter().filter_map(|r| app.snap.item(&r.item_id).map(|i| i.price * r.qty)).sum();
+            let n = act.len();
+            let mut go: Option<&str> = None;
+            ui.set_max_width(520.0);
+            if n == 0 {
+                ui.label(format!("Активних резервів у проєкті «{p}» немає. Його буде прибрано з довідника, історія резервів лишається."));
+                ui.add_space(6.0);
+                if primary(ui, "Видалити проєкт").clicked() {
+                    go = Some(ST_OFF);
+                }
+            } else {
+                ui.label(b(format!("У проєкті «{p}» {n} активних резервів на {} грн. Що з ними зробити?", crate::util::money(sum))));
+                ui.add_space(6.0);
+                if primary(ui, "Списати резерви і видалити проєкт").clicked() {
+                    go = Some(ST_DONE);
+                }
+                ui.label(small("Товар уже відвантажено на об'єкт — резерви закриваються як «Відвантажено»."));
+                ui.add_space(6.0);
+                if ui.button("Зняти резерви і видалити проєкт").clicked() {
+                    go = Some(ST_OFF);
+                }
+                ui.label(small("Товар лишається на складі й стає вільним — резерви закриваються як «Знято»."));
+            }
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if primary(ui, "Так, видалити").clicked() {
-                    if app.act(|db| logic::delete_project(db, &p)).is_some() {
-                        app.info = Some(format!("Проєкт «{p}» видалено"));
-                        app.rf.loaded = false;
-                    }
-                    keep = false;
+            if btn(ui, ic::ARROW_U_UP_LEFT, "Скасувати").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                keep = false;
+            }
+            if let Some(st) = go {
+                if let Some(k) = app.act(|db| logic::close_project(db, &p, st)) {
+                    app.info = Some(format!("Проєкт «{p}» видалено. Резервів закрито: {k}"));
+                    app.rf.loaded = false;
                 }
-                if btn(ui, ic::ARROW_U_UP_LEFT, "Скасувати").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    keep = false;
-                }
-            });
+                keep = false;
+            }
         });
         if !keep {
             app.rf.del_proj = None;

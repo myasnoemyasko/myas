@@ -155,19 +155,21 @@ pub struct ListState {
     pub add_item: String,
     pub add_qty: String,
     pub ship: bool,
+    /// рядки виключених позицій: повернуться, коли виключення знімуть
+    pub held: Vec<ListLine>,
     pub last: Option<std::path::PathBuf>,
 }
 
 pub fn list_ui(app: &mut App, ui: &mut egui::Ui) {
     let def_markup = app.db.as_ref().map(|d| d.setting_f("markup", 5.0)).unwrap_or(5.0);
-    let st = &mut app.ls;
-    if st.markup.is_empty() {
-        st.markup = util::qty(def_markup);
+    if app.ls.markup.is_empty() {
+        app.ls.markup = util::qty(def_markup);
     }
     page_header(ui, ic::FILE_TEXT, "Видаткова (список для бухгалтерії)", "Собівартість + націнка + ПДВ. Резерви проєкту підтягуються одразу, вільний залишок додається вручну", |_| {});
     let mut load = false;
     let mut go = false;
     egui::ScrollArea::vertical().id_salt("ls_scroll").show(ui, |ui| {
+    let st = &mut app.ls;
     section(ui, "Параметри", |ui| {
     ui.horizontal(|ui| {
         field(ui, "Проєкт");
@@ -193,6 +195,7 @@ pub fn list_ui(app: &mut App, ui: &mut egui::Ui) {
     });
     if load {
         st.lines.retain(|l| l.rid.is_empty());
+        st.held.retain(|l| l.rid.is_empty());
         for r in app.snap.reserves.iter().filter(|r| r.status == ST_ACTIVE && r.project == st.project) {
             let name = app.snap.item(&r.item_id).map(|i| i.name.clone()).unwrap_or_default();
             st.lines.push(ListLine { on: true, id: r.item_id.clone(), rid: r.rid.clone(), name, src: format!("Резерв {}", r.rid), avail: r.qty, qty: util::qty(r.qty) });
@@ -209,6 +212,17 @@ pub fn list_ui(app: &mut App, ui: &mut egui::Ui) {
     });
     });
     ui.add_space(10.0);
+    for id in excluded_bar(ui, &app.snap, &app.excl) {
+        app.exclude(&id, false);
+    }
+    // виключені рядки відкладаємо, повернуті — ставимо назад
+    let st = &mut app.ls;
+    let all: Vec<ListLine> = st.lines.drain(..).chain(st.held.drain(..)).collect();
+    let (held, lines) = all.into_iter().partition(|l| app.excl.contains(&l.id));
+    st.held = held;
+    st.lines = lines;
+    let mut exclude: Option<String> = None;
+    let mut include: Option<String> = None;
     let mut remove: Option<usize> = None;
     section(ui, &format!("Позиції ({})", st.lines.len()), |ui| {
         egui::ScrollArea::vertical().id_salt("ls_lines").max_height(340.0).show(ui, |ui| {
@@ -227,9 +241,14 @@ pub fn list_ui(app: &mut App, ui: &mut egui::Ui) {
                     }
                     ui.label(muted(util::qty(l.avail)));
                     ui.add(egui::TextEdit::singleline(&mut l.qty).desired_width(80.0));
-                    if icon_btn_danger(ui, ic::TRASH, "Прибрати").clicked() {
-                        remove = Some(i);
-                    }
+                    ui.horizontal(|ui| {
+                        if icon_btn(ui, ic::PROHIBIT, "Виключити: лишити на складі, не брати у списки").clicked() {
+                            exclude = Some(l.id.clone());
+                        }
+                        if icon_btn_danger(ui, ic::TRASH, "Прибрати").clicked() {
+                            remove = Some(i);
+                        }
+                    });
                     ui.end_row();
                 }
             });
@@ -251,6 +270,7 @@ pub fn list_ui(app: &mut App, ui: &mut egui::Ui) {
             if let Some(it) = app.snap.item(&st.add_item) {
                 let q = util::parse_num(&st.add_qty).unwrap_or(it.free());
                 st.lines.push(ListLine { on: true, id: it.id.clone(), rid: String::new(), name: it.name.clone(), src: "Вільний".into(), avail: it.free(), qty: util::qty(q) });
+                include = Some(st.add_item.clone());
                 st.add_item.clear();
                 st.add_qty.clear();
             }
@@ -260,6 +280,13 @@ pub fn list_ui(app: &mut App, ui: &mut egui::Ui) {
     if let Some(i) = remove {
         st.lines.remove(i);
     }
+    if let Some(id) = exclude {
+        app.exclude(&id, true);
+    }
+    if let Some(id) = include {
+        app.exclude(&id, false); // додали вручну — отже, вже не виключена
+    }
+    let st = &mut app.ls;
     ui.add_space(10.0);
     card(ui, |ui| {
         ui.horizontal(|ui| {
@@ -276,6 +303,7 @@ pub fn list_ui(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     });
+    let st = &mut app.ls;
     if go {
         let m = util::parse_num(&st.markup).unwrap_or(def_markup);
         if !(0.5..=7.0).contains(&m) {
@@ -289,6 +317,7 @@ pub fn list_ui(app: &mut App, ui: &mut egui::Ui) {
             target: None,
             ship: st.ship,
             prefix: "Список".into(),
+            service: None,
         };
         if let Some((path, b)) = app.act(|db| lists::make(db, &req)) {
             app.info = Some(format!("Збережено: {}\nСума з ПДВ: {} грн{}", path.display(), money(b.total), if b.warns.is_empty() { String::new() } else { format!("\n⚠ {}", b.warns.join("\n⚠ ")) }));

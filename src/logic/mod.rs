@@ -347,6 +347,30 @@ pub fn delete_project(db: &mut Db, name: &str) -> Result<()> {
     })
 }
 
+/// Видалити проєкт разом з рішенням щодо активних резервів: `ST_DONE` — списати (товар уже на об'єкті),
+/// `ST_OFF` — зняти (товар лишається на складі й стає вільним). Історія резервів зберігається.
+pub fn close_project(db: &mut Db, name: &str, status: &str) -> Result<usize> {
+    if status != ST_DONE && status != ST_OFF {
+        bail!("Невідома дія з резервами");
+    }
+    let s = db.snapshot()?;
+    let today = util::today();
+    db.tx(|db| {
+        let mut n = 0;
+        for r in s.reserves.iter().filter(|r| r.project == name && r.status == ST_ACTIVE) {
+            let mut r = r.clone();
+            r.status = status.into();
+            r.closed = today.clone();
+            db.upsert_reserve(&r)?;
+            db.log(status, &r.rid, &format!("{} · {} · {} · проєкт видалено", r.item_id, util::qty(r.qty), name), &r.item_id)?;
+            n += 1;
+        }
+        db.conn.execute("DELETE FROM projects WHERE name=?1", [name])?;
+        db.log("Проєкт видалено", "", &format!("{name} · резервів закрито {n} («{status}»)"), "")?;
+        Ok(n)
+    })
+}
+
 /// Коментар до позиції (поле «примітка»)
 pub fn set_item_note(db: &mut Db, id: &str, note: &str) -> Result<()> {
     let s = db.snapshot()?;

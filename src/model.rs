@@ -71,6 +71,34 @@ pub struct Category {
     pub ord: i64,
 }
 
+/// Створений список для бухгалтерії (файл xlsx) і дані, щоб його скасувати
+#[derive(Clone, Debug, Default)]
+pub struct Doc {
+    pub id: i64,
+    pub ts: String,
+    pub user: String,
+    pub file: String,
+    pub path: String,
+    pub project: String,
+    pub total: f64,
+    pub shipped: bool,
+    pub undo: String,
+    pub status: String,
+    pub cancelled: String,
+}
+impl Doc {
+    pub fn active(&self) -> bool {
+        self.status == "active"
+    }
+}
+
+/// Що повернути при скасуванні списку: резерви «як були» і коди створених резервів
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Undo {
+    pub before: Vec<Reserve>,
+    pub created: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct LogEntry {
     pub ts: String,

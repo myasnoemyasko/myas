@@ -1,11 +1,13 @@
 //! Інтерфейс (egui). Кожна вкладка — окремий файл; уся робота з даними — через `crate::logic`.
 
+mod docs;
 mod import;
 mod items;
 mod overview;
 mod pick;
 mod refs;
 mod reserves;
+mod scan;
 mod settings;
 mod stock;
 pub mod theme;
@@ -15,6 +17,7 @@ use crate::db::{Db, Snapshot};
 use crate::sync::{self, Config, SyncProvider};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use theme::ic;
+pub use stock::ListLine;
 use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,6 +28,8 @@ pub enum Tab {
     Import,
     Pick,
     List,
+    Docs,
+    Scan,
     Journal,
     Refs,
     Settings,
@@ -50,6 +55,8 @@ pub struct App {
     pub rf: refs::State,
     pub st: settings::State,
     pub jr: String,
+    pub dc: docs::State,
+    pub sc: scan::State,
     /// Діалоги
     pub reserve_dlg: Option<reserves::ReserveDialog>,
     pub history: Option<String>,
@@ -57,10 +64,14 @@ pub struct App {
     pub toasts: Vec<theme::Toast>,
     /// поставити курсор у пошук на наступному кадрі
     pub focus_search: bool,
+    /// позиції, які не брати в списки (лишити на складі) — спільні для «Підбору» й «Видаткової»
+    pub excl: std::collections::BTreeSet<String>,
     frames: u32,
     /// назва компанії в лівій панелі (Налаштування)
     pub company: String,
     pub upd: UpdState,
+    /// копія бази, що зараз пишеться
+    copying: Option<std::sync::mpsc::Receiver<anyhow::Result<Option<std::path::PathBuf>>>>,
 }
 
 /// Стан перевірки / встановлення оновлення
@@ -75,8 +86,12 @@ pub enum UpdState {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> App {
-        theme::setup(&cc.egui_ctx);
-        let cfg = Config::load();
+        App::build(&cc.egui_ctx, Config::load(), true)
+    }
+
+    /// Окремо від вікна — щоб інтерфейс можна було перевіряти тестами
+    pub fn build(ctx: &egui::Context, cfg: Config, updates: bool) -> App {
+        theme::setup(ctx);
         let provider = sync::provider(&cfg);
         let mut app = App {
             cfg: cfg.clone(),
@@ -97,22 +112,27 @@ impl App {
             rf: Default::default(),
             st: settings::State::from_cfg(&cfg),
             jr: String::new(),
+            dc: Default::default(),
+            sc: scan::State::new(),
             reserve_dlg: None,
             history: None,
             item_dlg: None,
             toasts: vec![],
             focus_search: false,
+            excl: Default::default(),
             frames: 0,
             company: "Myas".into(),
             upd: UpdState::Idle,
+            copying: None,
         };
         app.connect();
+        app.copy_base(); // якщо минулого разу копія не вдалася — надолужити
         crate::update::cleanup();
         // перевірка оновлень — лише один раз, при запуску програми
-        let enabled = app.db.as_ref().and_then(|d| d.setting("update_check")).map(|v| v != "0").unwrap_or(true);
+        let enabled = updates && app.db.as_ref().and_then(|d| d.setting("update_check")).map(|v| v != "0").unwrap_or(true);
         if enabled {
             let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = cc.egui_ctx.clone();
+            let ctx = ctx.clone();
             std::thread::spawn(move || {
                 let _ = tx.send(crate::update::check());
                 ctx.request_repaint();
@@ -120,6 +140,25 @@ impl App {
             app.upd = UpdState::Checking(rx);
         }
         app
+    }
+
+    /// Копія бази в папку з налаштувань (якщо її задано)
+    pub fn copy_base(&mut self) {
+        let Some(db) = &self.db else { return };
+        if let Some(dir) = db.setting("backup_dir").filter(|s| !s.trim().is_empty()) {
+            self.copying = Some(crate::backup::start(&db.path, std::path::Path::new(&dir)));
+        }
+    }
+
+    fn poll_copy(&mut self) {
+        let Some(rx) = &self.copying else { return };
+        match rx.try_recv() {
+            Ok(Ok(Some(p))) => self.info = Some(format!("Копію бази збережено: {}", p.file_name().unwrap_or_default().to_string_lossy())),
+            Ok(Err(e)) => self.error = Some(format!("Копію бази не збережено: {e:#}")),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            _ => {}
+        }
+        self.copying = None;
     }
 
     /// Відкрити базу згідно з налаштуваннями сховища
@@ -137,6 +176,7 @@ impl App {
                         self.status = self.provider.describe();
                         self.pk.init(self.db.as_ref().unwrap());
                         self.st.load_db(self.db.as_ref().unwrap());
+                        self.excl = self.db.as_ref().unwrap().setting("excluded_items").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
                         self.company = self.db.as_ref().unwrap().setting("company").filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "Myas".into());
                     }
                     Err(e) => self.error = Some(format!("{e:#}")),
@@ -157,6 +197,17 @@ impl App {
                     self.rf.loaded = false;
                 }
                 Err(e) => self.error = Some(format!("{e:#}")),
+            }
+        }
+    }
+
+    /// Виключити позицію зі списків або повернути її; пам'ятається й після закриття програми
+    pub fn exclude(&mut self, id: &str, on: bool) {
+        let changed = if on { self.excl.insert(id.to_string()) } else { self.excl.remove(id) };
+        if changed {
+            let v = serde_json::to_string(&self.excl).unwrap_or_default();
+            if let Some(Err(e)) = self.db.as_ref().map(|d| d.set_setting("excluded_items", &v)) {
+                self.error = Some(format!("{e:#}"));
             }
         }
     }
@@ -193,6 +244,8 @@ const NAV: [(&str, &[NavItem]); 4] = [
         NavItem { tab: Tab::Import, icon: ic::FILE_ARROW_DOWN, label: "Звіт бухгалтерії", key: "Ctrl+4" },
         NavItem { tab: Tab::Pick, icon: ic::TARGET, label: "Підбір на суму", key: "Ctrl+5" },
         NavItem { tab: Tab::List, icon: ic::FILE_TEXT, label: "Видаткова (список)", key: "Ctrl+6" },
+        NavItem { tab: Tab::Docs, icon: ic::FILES, label: "Створені списки", key: "Ctrl+0" },
+        NavItem { tab: Tab::Scan, icon: ic::SCAN, label: "Сканування", key: "Ctrl+D" },
     ]),
     ("ДОВІДНИКИ", &[NavItem { tab: Tab::Refs, icon: ic::TAG, label: "Проєкти й категорії", key: "Ctrl+7" }]),
     ("СЕРВІС", &[
@@ -212,10 +265,16 @@ impl App {
                     }
                 }
             }
+            if i.modifiers.command && i.key_pressed(egui::Key::Num0) {
+                n = Some(10);
+            }
+            if i.modifiers.command && i.key_pressed(egui::Key::D) {
+                n = Some(11);
+            }
             (n, i.key_pressed(egui::Key::F5), i.key_pressed(egui::Key::Insert), i.modifiers.command && i.key_pressed(egui::Key::F))
         });
-        if let Some(n) = ctrl_n {
-            self.tab = [Tab::Overview, Tab::Reserves, Tab::Receipt, Tab::Import, Tab::Pick, Tab::List, Tab::Refs, Tab::Journal, Tab::Settings][n - 1];
+        if let Some(n) = ctrl_n.filter(|n| *n != 11 || self.sc.exe.is_some()) {
+            self.tab = [Tab::Overview, Tab::Reserves, Tab::Receipt, Tab::Import, Tab::Pick, Tab::List, Tab::Refs, Tab::Journal, Tab::Settings, Tab::Docs, Tab::Scan][n - 1];
         }
         if f5 {
             self.reload();
@@ -225,7 +284,7 @@ impl App {
             self.tab = Tab::Receipt;
         }
         if ctrl_f {
-            if self.tab != Tab::Reserves && self.tab != Tab::Journal {
+            if self.tab != Tab::Reserves && self.tab != Tab::Journal && self.tab != Tab::Docs {
                 self.tab = Tab::Overview;
             }
             self.focus_search = true;
@@ -258,6 +317,9 @@ impl App {
                     ui.label(RichText::new(*group).size(11.0).family(theme::semibold()).color(theme::SIDEBAR_MUTED));
                     ui.add_space(2.0);
                     for it in items.iter() {
+                        if it.tab == Tab::Scan && self.sc.exe.is_none() {
+                            continue;
+                        }
                         let sel = self.tab == it.tab;
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), egui::Sense::click());
                         let p = ui.painter();
@@ -422,7 +484,33 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.draw(ctx);
+        scan::place(self, frame);
+    }
+
+    /// Колір під інтерфейсом — той самий, що й фон сторінок
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::BG.to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.copy_base();
+        if let Some(rx) = self.copying.take() {
+            // вікно вже закрите; довше не чекаємо — копія надолужиться при наступному запуску
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(15));
+        }
+        self.provider.stop();
+    }
+}
+
+impl App {
+    /// Один кадр інтерфейсу
+    pub fn draw(&mut self, ctx: &egui::Context) {
+        self.poll_copy();
+        if self.copying.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
         if self.last_beat.elapsed().as_secs() >= 60 {
             self.provider.heartbeat();
             self.last_beat = Instant::now();
@@ -442,7 +530,7 @@ impl eframe::App for App {
         self.poll_update();
         egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::BG).inner_margin(egui::Margin { left: 22.0, right: 22.0, top: 14.0, bottom: 10.0 })).show(ctx, |ui| {
             self.update_banner(ui);
-            if self.db.is_none() && self.tab != Tab::Settings {
+            if self.db.is_none() && self.tab != Tab::Settings && self.tab != Tab::Scan {
                 ui.vertical_centered(|ui| {
                     ui.add_space(90.0);
                     ui.label(RichText::new(ic::DATABASE).size(56.0).color(theme::FAINT));
@@ -462,6 +550,8 @@ impl eframe::App for App {
                 Tab::Import => import::ui(self, ui),
                 Tab::Pick => pick::ui(self, ui),
                 Tab::List => stock::list_ui(self, ui),
+                Tab::Docs => docs::ui(self, ui),
+                Tab::Scan => scan::ui(self, ui),
                 Tab::Journal => refs::journal_ui(self, ui),
                 Tab::Refs => refs::ui(self, ui),
                 Tab::Settings => settings::ui(self, ui),
@@ -471,11 +561,8 @@ impl eframe::App for App {
         reserves::dialog(self, ctx);
         items::dialog(self, ctx);
         overview::history_window(self, ctx);
+        docs::dialog(self, ctx);
         widgets::messages(self, ctx);
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.provider.stop();
     }
 }
 
